@@ -14,6 +14,7 @@ export class HUD {
     this.loaderHint = $('loader-hint');
     this.hud = $('hud');
     this.debugPanel = $('debug-panel');
+    this.crosshair = $('crosshair');
 
     this.fields = {
       fps: $('dbg-fps'),
@@ -54,6 +55,12 @@ export class HUD {
     this.loaderText.textContent = title;
     this.loaderHint.textContent = detail;
     this.loaderBar.style.width = '100%';
+  }
+
+  /** Mostra/esconde a mira (só faz sentido na 1ª pessoa). */
+  setCrosshairVisible(visible) {
+    if (!this.crosshair) return;
+    this.crosshair.classList.toggle('is-hidden', !visible);
   }
 
   toggleDebug() {

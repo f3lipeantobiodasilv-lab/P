@@ -312,6 +312,7 @@ export class Game {
   _applyCameraMode() {
     const firstPerson = this.cameraRig.isFirstPerson;
     for (const mesh of this.visorMeshes) mesh.visible = !firstPerson;
+    this.hud.setCrosshairVisible(firstPerson);
   }
 
   /** Troca de planeta: recalcula física e ritmo das animações. */

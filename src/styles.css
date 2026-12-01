@@ -218,3 +218,22 @@ body {
 #loader.error .loader__bar i {
   background: #ff8f8f;
 }
+
+/* ---------------------------------------------------------------- mira 1ª pessoa */
+.crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin: -3px 0 0 -3px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.crosshair.is-hidden {
+  opacity: 0;
+}

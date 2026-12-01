@@ -53,7 +53,7 @@ export class CameraRig {
     this.bobAmount = 0;
 
     /** Altura dos olhos acima da base do osso da cabeça (m). */
-    this.eyeOffset = new THREE.Vector3(0, 0.02, 0);
+    this.eyeOffset = new THREE.Vector3(0, 0.12, 0);
 
     this.landingOffset = 0;
     this.impact = 0; // usado na 1ª pessoa (mergulho ao pousar)
