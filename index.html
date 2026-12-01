@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Astronauta · Terreno Procedural (Three.js)</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%A7%91%E2%80%8D%F0%9F%9A%80%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <section id="panel" class="hud panel hidden">
+      <h1>Astronauta · Terreno Procedural</h1>
+      <div class="sub">Three.js · ruído simplex · AnimationMixer</div>
+
+      <h2>Modelo</h2>
+      <div class="kv"><span>Arquivo</span><span id="model-file">—</span></div>
+      <div class="kv"><span>Formato</span><span id="model-format">—</span></div>
+      <div class="kv"><span>Animações</span><span id="model-clips-count">—</span></div>
+      <div id="model-note" class="note"></div>
+
+      <h2>Mapeamento de estados</h2>
+      <div id="mapping"></div>
+
+      <h2>Clipes encontrados <small>(teclas 1–9 / 0 pré-visualizam)</small></h2>
+      <div id="clips" class="chips"></div>
+
+      <h2>Controles</h2>
+      <div class="keys">
+        <kbd>W A S D</kbd><span>mover (relativo à câmera) · setas também</span>
+        <kbd>Shift</kbd><span>correr</span>
+        <kbd>Espaço</kbd><span>pular</span>
+        <kbd>Arrastar</kbd><span>girar a câmera</span>
+        <kbd>Q / E</kbd><span>girar a câmera pelo teclado</span>
+        <kbd>Scroll</kbd><span>zoom</span>
+      </div>
+    </section>
+
+    <div id="stats" class="hud panel hidden">
+      <div><span class="state-dot"></span>estado <b id="state">—</b></div>
+      <div>vel <b id="speed">0.0</b> m/s</div>
+      <div>pos <b id="pos">0, 0, 0</b></div>
+      <div><b id="fps">0</b> fps</div>
+    </div>
+
+    <div id="toast" class="hud panel hidden"></div>
+
+    <div id="loading">
+      <div class="box">
+        <h1>Gerando terreno procedural…</h1>
+        <p id="loading-text">Inicializando cena</p>
+        <div class="bar"><div id="loading-bar"></div></div>
+      </div>
+    </div>
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
