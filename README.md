@@ -1,12 +1,15 @@
 # Astronauta — protótipo 3D com terreno procedural
 
-Protótipo jogável feito sobre o modelo que já existia no repositório
-(`Astronaut-Optimized.glb`): um astronauta riggado com **90 ossos**, animado por
-uma máquina de estados, caminhando por um **terreno gerado por ruído** com
-colisão real, câmera em terceira pessoa e sombras.
+Protótipo jogável sobre o astronauta riggado do repositório
+(`public/models/astronaut.glb`, **90 ossos** e **4 clipes de animação
+embutidos**), controlado por uma máquina de estados que troca de clipe com
+crossfade, caminhando por um **terreno gerado por ruído** com colisão real,
+câmera em terceira pessoa e sombras.
 
-Stack: **Three.js 0.171 + Vite 6** (o diretório não tinha engine configurada —
-o modelo .glb e texturas estavam sozinhos no repositório).
+Stack: **Three.js 0.171 + Vite 6** (o diretório não tinha engine configurada).
+
+Modelo: *Astronaut* por **Javi_DaviYT** (Sketchfab), licença **CC BY 4.0** —
+crédito obrigatório ao usar/redistribuir.
 
 ---
 
@@ -27,9 +30,9 @@ Verificações automáticas (rodam sem navegador):
 
 ```bash
 npm run verify:all
-#  · verify        → rig + clipes gerados (poses medidas nos ossos)
+#  · verify        → rig + clipes procedurais de fallback (poses medidas nos ossos)
 #  · verify:world  → terreno, física do jogador, salto e câmera
-#  · verify:model  → decodifica o GLB e mede a malha deformada de verdade
+#  · verify:model  → decodifica o GLB, lê os 4 clipes e mede a malha deformada
 ```
 
 ## Controles
@@ -41,6 +44,7 @@ npm run verify:all
 | `Espaço` | pular |
 | Mouse | orbitar a câmera — clique para travar o cursor (pointer lock) |
 | Scroll | zoom |
+| `E` | acenar (toca o clipe `wave`, só parado no chão) |
 | `R` | reaparecer no centro do mapa |
 | `P` | mostrar/ocultar painel de depuração |
 
@@ -51,19 +55,29 @@ npm run verify:all
 ### 1. Personagem e animações
 
 - O `.glb` é carregado com `GLTFLoader` + `DRACOLoader` (o arquivo usa
-  `KHR_draco_mesh_compression`).
+  `KHR_draco_mesh_compression`) e traz **4 clipes**: `idle`, `moon_walk`,
+  `floating` e `wave`, com 270 canais cada (as 90 juntas com translação,
+  rotação e escala).
 - `AstronautRig` **descobre os ossos automaticamente pelo nome**
   (`Hip81`, `Spine_16…38`, `L_Thigh82`, `L_Knee83`, `L_Ankle84`, `L_Arm10`,
-  `L_Elbow11`, `L_Wrist12`…) e guarda a pose de repouso de cada um.
-- **Este GLB não tem nenhuma animação embutida.** Por isso o
-  `AnimationController` funciona em dois níveis:
-  1. se o arquivo tiver clipes (`Idle`, `Walk`, `Run`, `Jump`, `Fall`, por nome),
-     eles têm prioridade;
-  2. senão, `proceduralClips.js` **gera AnimationClips reais** amostrando funções
-     de pose — os mesmos objetos `AnimationClip` que o `AnimationMixer` toca,
-     com crossfade.
-- As poses são escritas em **eixos do personagem** (+X esquerda, +Y cima,
-  +Z frente) e convertidas para o espaço local de cada osso pela fórmula
+  `L_Elbow11`, `L_Wrist12`…), guarda a pose de repouso e mede a malha.
+- O `AnimationController` liga estados a clipes do arquivo:
+
+  | Estado | Clipe | Observação |
+  | --- | --- | --- |
+  | `Idle` | `idle` | 8,6 s de respiração/balanço |
+  | `Walk` | `moon_walk` | 4,6 s, passada curta de baixa gravidade |
+  | `Run` | `moon_walk` | mesmo clipe, acelerado (`refSpeed` 3,6 m/s) |
+  | `Jump` | `floating` | o arquivo não tem salto: o corpo sobe flutuando |
+  | `Fall` | `floating` | no ar, em loop |
+  | `Wave` | `wave` | extra, disparado com `E` |
+
+  Se um clipe não existir (outro modelo), o estado cai para o clipe
+  **procedural** equivalente gerado em `proceduralClips.js` — o jogo funciona
+  com ou sem animações no arquivo.
+- As poses procedurais são escritas em **eixos do personagem** (+X esquerda,
+  +Y cima, +Z frente) e convertidas para o espaço local de cada osso pela
+  fórmula
 
   ```
   L_novo = conj(P_repouso) · R · P_repouso · L_repouso
@@ -72,7 +86,7 @@ npm run verify:all
   Assim a animação não depende de como o rig foi orientado no exportador.
 - Máquina de estados: `Idle → Walk → Run` (+ `Jump` / `Fall` no ar), com
   `crossFadeFrom` (0,1–0,2 s) e `timeScale` sincronizado à velocidade real
-  (a passada não "patina").
+  (a passada não "patina", dentro dos limites do clipe: 0,6×–1,5×).
 
 ### 2. Terreno procedural
 
@@ -115,11 +129,13 @@ src/world/Props.js          rochas e pinheiros instanciados
 src/world/Sky.js            céu em shader
 src/character/AstronautRig.js    loader + descoberta de ossos + medição da malha
 src/character/pose.js            eixos do personagem + gerador de AnimationClip
-src/character/proceduralClips.js Idle / Walk / Run / Jump / Fall
+public/models/astronaut.glb       modelo Draco + WebP, com os 4 clipes (2,1 MB)
+src/character/proceduralClips.js Idle / Walk / Run / Jump / Fall (fallback)
 src/character/AnimationController.js  máquina de estados + crossfade
 src/player/PlayerController.js   movimento, salto, colisão, escolha do estado
 src/ui/HUD.js               painel de depuração e loading
 scripts/verify-*.mjs        testes headless (sem navegador)
+scripts/copy-draco.mjs      copia o decoder Draco para public/draco
 ```
 
 ## Ajustes rápidos
@@ -131,28 +147,36 @@ scripts/verify-*.mjs        testes headless (sem navegador)
 | altura do personagem | `WORLD.characterHeight` |
 | velocidade / salto / gravidade | `PLAYER_CONFIG` em `src/player/PlayerController.js` |
 | suavidade e distância da câmera | `src/core/CameraRig.js` |
-| novas animações | funções em `src/character/proceduralClips.js` |
+| trocar clipe de um estado | `STATE_DEFINITIONS` em `src/character/AnimationController.js` |
+| novas animações procedurais | funções em `src/character/proceduralClips.js` |
+| nome/velocidade da passada | `refSpeed` de `Walk`/`Run` no `AnimationController` |
 
 ---
 
 ## Notas sobre o modelo
 
-O arquivo `Astronaut-Optimized.glb` é "otimizado" para web de um jeito peculiar,
-e o código lida com isso automaticamente:
+O arquivo em `public/models/astronaut.glb` veio do Sketchfab e passou por um
+pipeline de conversão/otimização (documentado em
+`scripts/import-model.workflow.yml`):
 
-- **Sem clipes de animação** — daí o gerador procedural.
-- **Geometria comprimida com Draco e quantizada** (`POSITION` em `SHORT`
-  normalizado, `WEIGHTS_0` em `UNSIGNED_BYTE`).
-- **A malha skinned está num espaço de bind diferente do esqueleto**: medida de
-  forma ingênua, ela parece ter 1,62 m e ficar 68 cm acima da origem, enquanto
-  os ossos vão de y≈0 a y≈2,06.
+1. **spec-gloss → metallic/roughness** (`gltf-transform metalrough`): o export
+   original usava `KHR_materials_pbrSpecularGlossiness`, que o Three.js ignora.
+   Sem converter, o traje ficava branco-plástico e a viseira preta.
+2. **otimização** (`gltf-transform optimize`): Draco na geometria e texturas
+   em WebP 1024². O arquivo caiu de **44,5 MB para 2,1 MB** sem perder as 4
+   animações (58 mil triângulos, 10 texturas).
+3. **escala e pés**: medidos a partir da malha deformada — e agora na **pose
+   do clipe de referência (idle)**, não na bind pose, porque é a pose animada
+   que o jogador vê. A bind pose fica ~0,5 m acima do chão que a animação usa.
+   Sem esse cuidado o astronauta afundaria no terreno assim que o clipe
+   começasse a tocar.
 
-Por isso `measureSkinnedBounds()` recalcula a bounding box **da malha
-deformada** (replicando a fórmula de skinning do Three.js) e o modelo é
-reescalado para a altura desejada e apoiado com os pés em y = 0. Sem esse passo
-o astronauta apareceria flutuando ou gigante — é o tipo de detalhe que
-`verify:model` cobre.
+Detalhes do rig que o código aceita automaticamente: nomes com sufixo de índice
+(`Hip.81` → `Hip81` depois da sanitização do Three.js), raiz com escala 0,01,
+90 juntas, uma skin por malha e três materiais (dois com albedo+normal+AO e a
+placa escura da viseira sem textura, que é tratada como vidro escuro
+reflexivo).
 
-Se você trocar o modelo por outro `.glb` (com ou sem animações), o rig e os
-clipes são reconfigurados automaticamente; basta manter o arquivo na raiz e
-ajustar o nome em `src/core/Game.js` se for outro.
+Se você trocar o modelo por outro `.glb`, mantenha o arquivo em
+`public/models/` e ajuste `ASTRONAUT_URL` em `src/core/Game.js`; rig, escala e
+mapeamento de clipes se reajustam sozinhos.

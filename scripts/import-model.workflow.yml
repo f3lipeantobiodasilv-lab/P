@@ -1,0 +1,61 @@
+# ============================================================
+#  Workflow auxiliar: leva o GLB do release para uma branch
+# ============================================================
+#  Por que isso existe: o download de anexos de release acontece em
+#  release-assets.githubusercontent.com, host inacessível para o ambiente
+#  do agente. Rodando aqui (dentro do GitHub), o download funciona e o
+#  arquivo é comitado numa branch, de onde pode ser buscado com `git fetch`.
+#
+#  Uso: criar este arquivo em .github/workflows/import-model.yml no main,
+#  depois Actions -> "Importar modelo animado" -> Run workflow.
+#  A branch modelo-animado-temp pode ser apagada depois da importação.
+#
+#  Depois de baixar o GLB original, a conversão usada foi:
+#
+#    npx @gltf-transform/cli metalrough  entrada.glb  mr.glb
+#    npx @gltf-transform/cli optimize    mr.glb       public/models/astronaut.glb \
+#        --compress draco --texture-compress webp --texture-size 1024 --simplify false
+#
+#  metalrough: KHR_materials_pbrSpecularGlossiness -> metallic/roughness
+#              (o Three.js ignora spec-gloss; sem isso o traje fica branco
+#              e a viseira preta)
+#  optimize:   Draco + WebP 1024, mantendo as 4 animações
+#              44,5 MB -> 2,1 MB
+# ============================================================
+
+name: Importar modelo animado
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  importar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar o anexo do release e extrair
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/dl
+          gh release download astronaut-animado --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir /tmp/dl
+          cd /tmp/dl && unzip -o -q ./*.zip -d ext
+          find ext -name '*.glb' -exec ls -la {} \;
+
+      - name: Publicar o GLB na branch modelo-animado-temp
+        run: |
+          set -e
+          mkdir -p assets
+          cp "$(find /tmp/dl/ext -name '*.glb' | head -n1)" assets/astronaut-animated.glb
+          ls -la assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B modelo-animado-temp
+          git add -f assets/astronaut-animated.glb
+          git commit -m "Importa Walking astronaut.glb (branch temporaria)"
+          git push -f origin HEAD:modelo-animado-temp

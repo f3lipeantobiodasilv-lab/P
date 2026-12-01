@@ -3,9 +3,11 @@
  *  Máquina de estados de animação
  * ============================================================
  *
- * - Descobre automaticamente clipes embutidos no GLB (Idle/Walk/Run/Jump…)
- *   pelo nome e, quando existem, eles têm prioridade.
- * - Para o que faltar, usa os clipes PROCEDURAIS gerados a partir do rig.
+ * - Descobre automaticamente clipes embutidos no GLB (idle/moon_walk/…) pelo
+ *   nome e, quando existem, eles têm prioridade.
+ * - Quando o arquivo não tem um clipe para o estado (ex.: "run"), o estado
+ *   pode APONTAR para outro clipe (alias) e ser tocado mais rápido/rápido.
+ * - Para o que faltar de verdade, usa os clipes PROCEDURAIS gerados do rig.
  * - Troca de estado com crossfade suave e ajuste de velocidade de reprodução
  *   conforme a velocidade real do personagem (passada sincronizada ao chão).
  */
@@ -16,10 +18,14 @@ import { createProceduralClips } from './proceduralClips.js';
 /** Estados esperados pelo gameplay e como reconhecê-los num GLB animado. */
 const STATE_DEFINITIONS = {
   Idle: { pattern: /idle|breath|stand|rest/i, loop: true, refSpeed: 0 },
-  Walk: { pattern: /walk|march|jog_slow/i, loop: true, refSpeed: 2.4 },
-  Run: { pattern: /run|sprint|jog(?!_slow)/i, loop: true, refSpeed: 5.6 },
-  Jump: { pattern: /jump|leap|hop|takeoff/i, loop: false, refSpeed: 0 },
-  Fall: { pattern: /fall|air|drop|landing/i, loop: true, refSpeed: 0 },
+  Walk: { pattern: /walk|march/i, loop: true, refSpeed: 2.2 },
+  // o GLB do astronauta não tem corrida: reaproveita a caminhada, acelerada
+  Run: { pattern: /run|sprint|jog(?!_slow)/i, alias: 'moon_walk', loop: true, refSpeed: 3.6 },
+  // e não tem salto: usa a animação de flutuar (o personagem sobe no ar)
+  Jump: { pattern: /jump|leap|hop|takeoff/i, alias: 'floating', loop: false, refSpeed: 0 },
+  Fall: { pattern: /fall|float|air|drop|landing/i, loop: true, refSpeed: 0 },
+  // "acenar" é um extra do arquivo, disparado com a tecla E
+  Wave: { pattern: /wave|hello|greet/i, loop: false, refSpeed: 0 },
 };
 
 /** Fallback caso um estado não exista nem embutido nem procedural. */
@@ -51,14 +57,26 @@ export class AnimationController {
     // 2. clipes embutidos, indexados por estado
     const embeddedByName = this._indexEmbedded(embedded);
 
+    // Um mesmo clipe pode servir a mais de um estado (Jump e Fall usam
+    // "floating"). `mixer.clipAction()` cacheia por clipe, então a segunda vez
+    // devolveria a MESMA action — e o crossfade seria consigo mesmo. Clonar o
+    // clipe garante uma action independente por estado.
+    const usedClips = new Set();
+
     for (const [name, definition] of Object.entries(STATE_DEFINITIONS)) {
       const embeddedClip = embeddedByName.get(name);
-      const clip = embeddedClip || procedural.find((c) => c.name === name);
+      let clip = embeddedClip || procedural.find((c) => c.name === name);
 
       if (!clip) {
         this.states.set(name, null);
         continue;
       }
+
+      if (usedClips.has(clip)) {
+        clip = clip.clone();
+        clip.name = `${clip.name}#${name}`;
+      }
+      usedClips.add(clip);
 
       const action = this.mixer.clipAction(clip);
       action.name = name;
@@ -87,12 +105,20 @@ export class AnimationController {
    * @returns {Map<string, THREE.AnimationClip>}
    */
   _indexEmbedded(clips) {
+    const list = clips || [];
+    const byName = new Map(list.map((clip) => [clip.name.toLowerCase(), clip]));
     const map = new Map();
-    for (const clip of clips || []) {
-      for (const [name, definition] of Object.entries(STATE_DEFINITIONS)) {
-        if (!map.has(name) && definition.pattern.test(clip.name)) {
-          map.set(name, clip);
-        }
+
+    for (const [name, definition] of Object.entries(STATE_DEFINITIONS)) {
+      // 1º: um clipe cujo NOME casa com o padrão do estado
+      const direct = list.find((clip) => definition.pattern.test(clip.name));
+      if (direct) {
+        map.set(name, direct);
+        continue;
+      }
+      // 2º: o estado reaproveita outro clipe (ex.: Run → moon_walk)
+      if (definition.alias && byName.has(definition.alias.toLowerCase())) {
+        map.set(name, byName.get(definition.alias.toLowerCase()));
       }
     }
     return map;

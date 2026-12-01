@@ -3,7 +3,7 @@
  *  Verificação headless do sistema de animação
  * ============================================================
  *
- * Lê o esqueleto real de Astronaut-Optimized.glb (sem precisar de WebGL),
+ * Lê o esqueleto real de public/models/astronaut.glb (sem precisar de WebGL),
  * monta a hierarquia de ossos, roda a classificação do Rig e os clipes
  * procedurais, e confere por medição se as poses fazem sentido:
  *
@@ -24,7 +24,7 @@ import { Rig } from '../src/character/AstronautRig.js';
 import { createProceduralClips } from '../src/character/proceduralClips.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const GLB = join(__dirname, '..', 'Astronaut-Optimized.glb');
+const GLB = join(__dirname, '..', 'public', 'models', 'astronaut.glb');
 
 // --------------------------------------------------------------- utilidades
 

@@ -3,8 +3,10 @@
  *  Carregamento e "introspecção" do rig do astronauta
  * ============================================================
  *
- * O GLB do projeto (Astronaut-Optimized.glb) é um astronauta riggado
- * (3 skins, ~90 ossos) em T-pose e SEM clipes de animação embutidos.
+ * O GLB do projeto (public/models/astronaut.glb) é um astronauta riggado
+ * (90 ossos, 3 malhas skinned) com 4 clipes embutidos: idle, moon_walk,
+ * floating e wave. O sistema também funciona num arquivo SEM clipes — nesse
+ * caso o AnimationController gera os clipes procedimentalmente.
  *
  * Esta classe:
  *  1. carrega o modelo (com decoder Draco, pois o arquivo usa
@@ -146,7 +148,11 @@ export async function loadAstronaut(url, { dracoPath = '/draco/', targetHeight =
   const rig = new Rig(model);
 
   // Mede a geometria deformada (não o esqueleto) para achar pés e altura.
-  const bounds = measureSkinnedBounds(model);
+  // Com clipes no arquivo, medir a pose de bind seria errado: a animação
+  // assenta o personagem em outro nível. Então medimos a pose do clipe de
+  // referência (idle) — é ela que o jogador vê.
+  const referenceClip = pickReferenceClip(gltf.animations);
+  const bounds = measurePosedBounds(model, referenceClip) || measureSkinnedBounds(model);
   const meshHeight = bounds ? bounds.max.y - bounds.min.y : rig.height;
 
   let scale = 1;
@@ -173,13 +179,55 @@ export async function loadAstronaut(url, { dracoPath = '/draco/', targetHeight =
 }
 
 /**
+ * Escolhe o clipe que representa a pose "neutra" do personagem: o idle, se
+ * existir; senão o mais longo (normalmente também é o idle).
+ * @param {THREE.AnimationClip[]} clips
+ * @returns {THREE.AnimationClip|null}
+ */
+function pickReferenceClip(clips) {
+  const list = clips || [];
+  if (!list.length) return null;
+  return (
+    list.find((clip) => /idle|stand|breath/i.test(clip.name)) ||
+    list.reduce((longest, clip) => (clip.duration > longest.duration ? clip : longest))
+  );
+}
+
+/**
+ * Aplica um clipe no tempo 0 e mede a malha deformada resultante.
+ * @param {THREE.Object3D} model
+ * @param {THREE.AnimationClip|null} clip
+ * @returns {THREE.Box3|null}
+ */
+function measurePosedBounds(model, clip) {
+  if (!clip) return null;
+
+  const mixer = new THREE.AnimationMixer(model);
+  const action = mixer.clipAction(clip);
+  action.play();
+  mixer.setTime(0);
+  model.updateMatrixWorld(true);
+
+  const box = measureSkinnedBounds(model);
+
+  // o mixer é descartável: a pose fica no esqueleto até o AnimationController
+  // do jogo assumir, no primeiro frame
+  mixer.stopAllAction();
+  mixer.uncacheRoot(model);
+
+  return box;
+}
+
+/**
  * Sombras, frustum culling e ajuste de materiais.
  *
- * O arquivo foi exportado no formato specular/glossiness: os mapas de cor
- * difusa não vieram, o `baseColorFactor` ficou branco e o `metallicFactor`
- * ficou no padrão 1. Metal com metalness 1 e sem environment map renderiza
- * praticamente preto, então aqui os materiais são normalizados para um
- * acabamento PBR plausível (traje fosco, viseira escura e brilhante).
+ * O GLB original é specular/glossiness; ele é convertido para
+ * metallic/roughness no build (scripts/import-model.workflow.yml descreve o
+ * pipeline), então aqui só é preciso aparar o que o glTF não expressa:
+ *
+ *  - o traje tem albedo + normal + AO de verdade → só reforça o ambiente;
+ *  - a placa escura da viseira não tem textura → vira vidro escuro
+ *    reflexivo, que é o que dá o brilho característico do capacete.
  */
 function prepareMaterials(model) {
   model.traverse((object) => {
@@ -198,24 +246,20 @@ function prepareMaterials(model) {
     for (const material of materials) {
       if (!material) continue;
 
-      const isTextured = Boolean(material.map || material.normalMap);
       if (material.isMeshStandardMaterial) {
-        if (material.normalMap) {
-          // traje: tecido/compósito fosco
-          material.metalness = 0.08;
-          material.roughness = 0.62;
+        if (material.map) {
+          // traje: tecido/compósito. metalness/roughness vêm da textura
+          // metallicRoughness (metalness já é 0), então não são sobrescritos.
+          material.envMapIntensity = 0.9;
+          material.aoMapIntensity = 1;
         } else {
-          // viseira e peças escuras: superfície lisa e reflexiva
-          material.metalness = 0.7;
-          material.roughness = 0.18;
-          material.color.set('#1e2229');
+          // viseira: superfície lisa e espelhada
+          material.metalness = 0.85;
+          material.roughness = 0.12;
+          material.color.set('#11151c');
+          material.envMapIntensity = 1.5;
         }
-        material.envMapIntensity = 1;
       }
-
-      // os mapas deste arquivo guardam detalhes de painel (não são AO de
-      // verdade): evita escurecer o traje com dados trocados
-      if (isTextured) material.aoMap = null;
 
       if (material.map) material.map.anisotropy = 4;
       if (material.normalMap) material.normalMap.anisotropy = 4;

@@ -33,7 +33,7 @@ game
     console.error(error);
     hud.error(
       'Não foi possível iniciar o jogo',
-      `${error.message}\n\nVerifique se o modelo Astronaut-Optimized.glb e a pasta public/draco estão disponíveis ` +
+      `${error.message}\n\nVerifique se o modelo public/models/astronaut.glb e a pasta public/draco estão disponíveis ` +
         '(rode `npm install` para copiar o decoder).',
     );
   });

@@ -3,15 +3,19 @@
  *  Verificação do modelo 3D (sem navegador)
  * ============================================================
  *
- * O GLB usa KHR_draco_mesh_compression + KHR_mesh_quantization:
- * os vértices vêm comprimidos e quantizados (SHORT normalizado). Este script
- * decodifica a geometria real e confere:
+ * O arquivo `public/models/astronaut.glb` usa KHR_draco_mesh_compression:
+ * os vértices vêm comprimidos. Este script decodifica a geometria real,
+ * monta o esqueleto e os clipes e confere, MEDINDO a malha deformada:
  *
- *   - que os dados comprimidos decodificam sem erro;
- *   - que `measureSkinnedBounds()` encontra a altura e os pés corretos
- *     (é isso que impede o astronauta de flutuar/afundar no cenário);
- *   - que a classificação do rig acha todos os ossos necessários;
- *   - que o enquadramento automático (escala + pés no chão) fecha.
+ *   - a decodificação Draco e a montagem dos 3 skins;
+ *   - `measureSkinnedBounds()` (é isso que impede o astronauta de flutuar
+ *     ou afundar no cenário);
+ *   - a classificação do rig (quadril, coluna, membros, cabeça);
+ *   - os clipes embutidos: nomes, duração, quantidade de canais;
+ *   - a pose de referência (idle): altura, escala e pés em y = 0;
+ *   - por clipe: pés no chão, passada, ausência de deriva horizontal e o
+ *     levantamento do corpo em `floating`;
+ *   - que idle/moon_walk fecham o ciclo (loop sem tranco).
  *
  * Uso: npm run verify:model
  */
@@ -23,7 +27,7 @@ import * as THREE from 'three';
 import draco3d from 'draco3d';
 
 import { Rig, measureSkinnedBounds } from '../src/character/AstronautRig.js';
-import { createProceduralClips } from '../src/character/proceduralClips.js';
+import { AnimationController } from '../src/character/AnimationController.js';
 
 let failures = 0;
 let total = 0;
@@ -35,7 +39,7 @@ function check(label, condition, detail = '') {
 }
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const glbPath = join(__dirname, '..', 'Astronaut-Optimized.glb');
+const glbPath = join(__dirname, '..', 'public', 'models', 'astronaut.glb');
 
 // ------------------------------------------------------------------ parsing
 
@@ -45,7 +49,7 @@ const gltf = JSON.parse(buffer.subarray(20, 20 + jsonLength).toString('utf8'));
 const binary = buffer.subarray(20 + jsonLength + 8);
 
 const jointSet = new Set();
-for (const skin of gltf.skins) for (const j of skin.joints) jointSet.add(j);
+for (const skin of gltf.skins || []) for (const j of skin.joints) jointSet.add(j);
 
 const nodeObjects = gltf.nodes.map((node, index) => {
   const object = jointSet.has(index) ? new THREE.Bone() : new THREE.Object3D();
@@ -106,6 +110,37 @@ function readBoneInverses(skin) {
   return matrices;
 }
 
+/** Lê um accessor float (com suporte a accessor esparso, usado nos clipes). */
+function readAccessor(index, components) {
+  const accessor = gltf.accessors[index];
+  const output = new Float32Array(accessor.count * components);
+
+  if (accessor.bufferView !== undefined) {
+    const bufferView = gltf.bufferViews[accessor.bufferView];
+    const base = (bufferView.byteOffset || 0) + (accessor.byteOffset || 0);
+    for (let i = 0; i < output.length; i++) output[i] = binary.readFloatLE(base + i * 4);
+  }
+
+  if (accessor.sparse) {
+    const { count, indices, values } = accessor.sparse;
+    const indexView = gltf.bufferViews[indices.bufferView];
+    const valueView = gltf.bufferViews[values.bufferView];
+    const indexBase = (indexView.byteOffset || 0) + (indices.byteOffset || 0);
+    const valueBase = (valueView.byteOffset || 0) + (values.byteOffset || 0);
+    const indexSize = indices.componentType === 5123 ? 2 : 4;
+
+    for (let s = 0; s < count; s++) {
+      const target =
+        indexSize === 2 ? binary.readUInt16LE(indexBase + s * 2) : binary.readUInt32LE(indexBase + s * 4);
+      for (let c = 0; c < components; c++) {
+        output[target * components + c] = binary.readFloatLE(valueBase + (s * components + c) * 4);
+      }
+    }
+  }
+
+  return output;
+}
+
 // ------------------------------------- monta as malhas skinned de verdade
 
 console.log('\n[decodificação draco]');
@@ -116,25 +151,36 @@ for (const [meshIndex, mesh] of gltf.meshes.entries()) {
     const joints = readAttribute('JOINTS_0');
     const weights = readAttribute('WEIGHTS_0');
 
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(Int16Array.from(positions), 3, true));
-    geometry.setAttribute('skinIndex', new THREE.BufferAttribute(Uint8Array.from(joints), 4, false));
-    geometry.setAttribute('skinWeight', new THREE.BufferAttribute(Uint8Array.from(weights), 4, true));
+    const positionAccessor = gltf.accessors[primitive.attributes.POSITION];
+    const weightAccessor = gltf.accessors[primitive.attributes.WEIGHTS_0];
+    const normalizedPosition = Boolean(positionAccessor.normalized);
+    const normalizedWeight = Boolean(weightAccessor.normalized);
 
-    // índice (para completude; não é usado na medição)
-    const indices = new Float32Array(points);
-    void indices;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute(
+      'position',
+      new THREE.BufferAttribute(
+        normalizedPosition ? Int16Array.from(positions) : Float32Array.from(positions),
+        3,
+        normalizedPosition,
+      ),
+    );
+    geometry.setAttribute('skinIndex', new THREE.BufferAttribute(Uint8Array.from(joints), 4, false));
+    geometry.setAttribute(
+      'skinWeight',
+      new THREE.BufferAttribute(
+        normalizedWeight ? Uint8Array.from(weights) : Float32Array.from(weights),
+        4,
+        normalizedWeight,
+      ),
+    );
 
     const skin = gltf.skins[primitive.skin ?? 0];
     const bones = skin.joints.map((j) => nodeObjects[j]);
-    const boneInverses = readBoneInverses(skin);
-    const skeleton = new THREE.Skeleton(bones, boneInverses);
+    const skeleton = new THREE.Skeleton(bones, readBoneInverses(skin));
 
-    const material = new THREE.MeshStandardMaterial();
-    const skinned = new THREE.SkinnedMesh(geometry, material);
+    const skinned = new THREE.SkinnedMesh(geometry, new THREE.MeshStandardMaterial());
     skinned.bind(skeleton, new THREE.Matrix4());
-
-    // insere a malha no mesmo lugar do grafo original
     nodeObjects[meshIndex].add(skinned);
 
     check(
@@ -149,28 +195,15 @@ for (const [meshIndex, mesh] of gltf.meshes.entries()) {
 
 model.updateMatrixWorld(true);
 
-console.log('\n[medição da malha deformada]');
-const bounds = measureSkinnedBounds(model);
-check('measureSkinnedBounds encontrou a geometria', !!bounds);
-
-const height = bounds.max.y - bounds.min.y;
-const width = bounds.max.x - bounds.min.x;
-const depth = bounds.max.z - bounds.min.z;
-console.log(
-  `  bbox: y ${bounds.min.y.toFixed(2)} → ${bounds.max.y.toFixed(2)} · ` +
-    `altura ${height.toFixed(2)} m · largura ${width.toFixed(2)} m · profundidade ${depth.toFixed(2)} m`,
+console.log('\n[medição da malha deformada (bind pose)]');
+const bindBounds = measureSkinnedBounds(model);
+check('measureSkinnedBounds encontrou a geometria', !!bindBounds);
+check('bbox finita', Number.isFinite(bindBounds.min.x) && Number.isFinite(bindBounds.max.y));
+check(
+  'zoom alto demais seria sinal de atributo desnormalizado errado',
+  bindBounds.max.y - bindBounds.min.y > 0.3,
+  `altura ${(bindBounds.max.y - bindBounds.min.y).toFixed(2)} m`,
 );
-
-check('altura de personagem plausível (1,3–2,6 m)', height > 1.3 && height < 2.6, `${height.toFixed(2)} m`);
-check('proporção humana (não é um blob)', width > 0.3 && width < height * 1.4, `${width.toFixed(2)} m de largura`);
-check('bbox finita', Number.isFinite(bounds.min.x) && Number.isFinite(bounds.max.y));
-
-console.log('\n[enquadramento automático]');
-const targetHeight = 1.78;
-const scale = targetHeight / height;
-const feetOffsetY = -bounds.min.y * scale;
-check('escala automática aplicada', Math.abs(height * scale - targetHeight) < 0.01, `escala ${scale.toFixed(2)}x`);
-check('pés ficam em y = 0', Math.abs(bounds.min.y * scale + feetOffsetY) < 1e-9, `offset ${feetOffsetY.toFixed(2)} m`);
 
 console.log('\n[rig]');
 const rig = new Rig(model);
@@ -178,16 +211,62 @@ check('ossos encontrados', rig.bones.length > 50, `${rig.bones.length} ossos`);
 check('quadril, coluna, cabeça', !!rig.joints.hips && rig.joints.spines.length >= 1 && !!rig.joints.head);
 check(
   'membros completos (L/R)',
-  ['L', 'R'].every((s) => rig.joints.thighs[s] && rig.joints.shins[s] && rig.joints.upperArms[s] && rig.joints.forearms[s]),
+  ['L', 'R'].every(
+    (s) => rig.joints.thighs[s] && rig.joints.shins[s] && rig.joints.feet[s] && rig.joints.upperArms[s],
+  ),
+);
+check('classificação com nomes do arquivo', rig.joints.hips?.name === 'Hip81', rig.joints.hips?.name);
+
+// ------------------------------------------------------- clipes embutidos
+
+console.log('\n[clipes embutidos no GLB]');
+const clipNames = (gltf.animations || []).map((a) => a.name);
+check('4 clipes no arquivo', clipNames.length === 4, clipNames.join(', '));
+for (const expected of ['idle', 'moon_walk', 'floating', 'wave']) {
+  check(`clipe "${expected}" existe`, clipNames.includes(expected));
+}
+
+const clips = (gltf.animations || []).map((animation) => {
+  const tracks = [];
+  let duration = 0;
+
+  for (const channel of animation.channels) {
+    const sampler = animation.samplers[channel.sampler];
+    const times = readAccessor(sampler.input, 1);
+    const property = { translation: 'position', rotation: 'quaternion', scale: 'scale' }[channel.target.path];
+    const components = property === 'quaternion' ? 4 : 3;
+    const values = readAccessor(sampler.output, components);
+    duration = Math.max(duration, times[times.length - 1]);
+
+    const TrackClass = {
+      position: THREE.VectorKeyframeTrack,
+      quaternion: THREE.QuaternionKeyframeTrack,
+      scale: THREE.VectorKeyframeTrack,
+    }[property];
+
+    tracks.push(new TrackClass(`${nodeObjects[channel.target.node].name}.${property}`, times, values));
+  }
+
+  return new THREE.AnimationClip(animation.name, duration, tracks);
+});
+
+check(
+  'cada clipe anima as 90 juntas (translação/rotação/escala)',
+  clips.every((clip) => clip.tracks.length === 270),
+  clips.map((c) => `${c.name}:${c.tracks.length}`).join(' '),
+);
+check(
+  'durações plausíveis (0,5 s – 12 s)',
+  clips.every((clip) => clip.duration > 0.5 && clip.duration < 12),
+  clips.map((c) => `${c.name} ${c.duration.toFixed(2)}s`).join(' · '),
 );
 
-// ------------------------------- animação aplicada na malha deformada real
+// ----------------------------- medição por clipe (malha deformada animada)
 
-console.log('\n[animação na malha deformada]');
-const clips = createProceduralClips(rig);
 const mixer = new THREE.AnimationMixer(model);
 const actions = new Map(clips.map((clip) => [clip.name, mixer.clipAction(clip)]));
 
+/** Mede a bbox da malha deformada com `clip` no tempo `time`. */
 function boundsAt(clipName, time) {
   mixer.stopAllAction();
   const action = actions.get(clipName);
@@ -197,103 +276,151 @@ function boundsAt(clipName, time) {
   return measureSkinnedBounds(model);
 }
 
-const idleBounds = boundsAt('Idle', 0);
-check('clipes procedurais animam a malha', !!idleBounds, `altura ${(idleBounds.max.y - idleBounds.min.y).toFixed(2)} m`);
+/** Amostra o clipe em N tempos e devolve as bboxes. */
+function sample(clipName, samples = 8) {
+  const clip = clips.find((c) => c.name === clipName);
+  const out = [];
+  for (let i = 0; i <= samples; i++) {
+    const time = (clip.duration * i) / samples;
+    out.push({ time, box: boundsAt(clipName, time) });
+  }
+  return out;
+}
 
-const jumpBounds = boundsAt('Jump', 0.54);
-const idleHeight = idleBounds.max.y - idleBounds.min.y;
-const jumpHeight = jumpBounds.max.y - jumpBounds.min.y;
-check(
-  'no salto o corpo se recolhe (pernas dobradas)',
-  jumpHeight < idleHeight - 0.03,
-  `altura ${idleHeight.toFixed(2)} → ${jumpHeight.toFixed(2)} m`,
-);
-check(
-  'no salto as pernas não atravessam o chão',
-  jumpBounds.min.y > idleBounds.min.y - 0.06,
-  `pés ${jumpBounds.min.y.toFixed(2)} vs ${idleBounds.min.y.toFixed(2)} m`,
+console.log('\n[pose de referência (idle) → enquadramento]');
+const idleSamples = sample('idle', 4);
+const reference = idleSamples[0].box;
+const height = reference.max.y - reference.min.y;
+const width = reference.max.x - reference.min.x;
+
+console.log(
+  `  bbox idle: y ${reference.min.y.toFixed(2)} → ${reference.max.y.toFixed(2)} · ` +
+    `altura ${height.toFixed(2)} m · largura ${width.toFixed(2)} m`,
 );
 
-// Braços abertos: mede a envergadura dos vértices das mãos (os "fios"
-// do traje ficam sempre esticados e distorceriam a largura total).
-function handSpread(clipName, time) {
+check('altura de personagem plausível (1,3–2,6 m)', height > 1.3 && height < 2.6, `${height.toFixed(2)} m`);
+check('proporção humana (não é um blob)', width > 0.3 && width < height * 1.4, `${width.toFixed(2)} m`);
+check('pés da pose idle apoiados em y = 0', Math.abs(reference.min.y) < 0.02, `min y=${reference.min.y.toFixed(3)}`);
+
+const targetHeight = 1.78;
+const scale = targetHeight / height;
+const feetOffsetY = -reference.min.y * scale;
+check('escala automática', Math.abs(height * scale - targetHeight) < 0.01, `escala ${scale.toFixed(2)}x`);
+check('pés ficam em y = 0 depois do offset', Math.abs(reference.min.y * scale + feetOffsetY) < 1e-9,
+  `offset ${feetOffsetY.toFixed(2)} m`);
+
+console.log('\n[por clipe: pés, passada e deriva]');
+const feetRange = (samples) => {
+  const values = samples.map((s) => s.box.min.y);
+  return { min: Math.min(...values), max: Math.max(...values) };
+};
+const centerX = (samples) => samples.map((s) => (s.box.min.x + s.box.max.x) / 2);
+
+// idle e wave: parado, pés no chão o tempo todo
+for (const name of ['idle', 'wave']) {
+  const samples = sample(name);
+  const feet = feetRange(samples);
+  check(`${name}: pés no chão`, Math.abs(feet.min) < 0.03 && Math.abs(feet.max) < 0.03,
+    `y ${feet.min.toFixed(3)} … ${feet.max.toFixed(3)}`);
+  const drift = centerX(samples);
+  check(`${name}: sem deriva horizontal`, Math.max(...drift) - Math.min(...drift) < 0.4,
+    `Δx ${(Math.max(...drift) - Math.min(...drift)).toFixed(2)} m`);
+}
+
+// moon_walk: pés alternam (passada) e o corpo não sai andando
+{
+  const samples = sample('moon_walk', 12);
+  const feet = feetRange(samples);
+  const drift = centerX(samples);
+  check('moon_walk: pés não afundam', feet.min > -0.05, `min y=${feet.min.toFixed(3)}`);
+  check('moon_walk: algum passo levanta o pé', feet.max > 0.02, `max y=${feet.max.toFixed(3)}`);
+  check('moon_walk: passada sem deriva', Math.max(...drift) - Math.min(...drift) < 0.6,
+    `Δx ${(Math.max(...drift) - Math.min(...drift)).toFixed(2)} m`);
+  const heights = samples.map((s) => s.box.max.y - s.box.min.y);
+  check('moon_walk: altura estável (sem esticar o corpo)', Math.max(...heights) - Math.min(...heights) < 0.35,
+    `Δh ${(Math.max(...heights) - Math.min(...heights)).toFixed(2)} m`);
+}
+
+// floating: corpo elevado — é o clipe usado no salto/queda
+{
+  const samples = sample('floating', 6);
+  const feet = feetRange(samples);
+  check('floating: levanta o corpo do chão', feet.min > 0.25, `min y=${feet.min.toFixed(2)} m`);
+  const heights = samples.map((s) => s.box.max.y - s.box.min.y);
+  check('floating: pose estável (variação pequena)', Math.max(...heights) - Math.min(...heights) < 0.3,
+    `Δh ${(Math.max(...heights) - Math.min(...heights)).toFixed(2)} m`);
+}
+
+console.log('\n[loop dos clipes cíclicos]');
+
+/** Pose dos ossos (quaternions) no tempo `time` de um clipe. */
+function poseAt(clipName, time) {
   mixer.stopAllAction();
   actions.get(clipName).reset().play();
   mixer.setTime(time);
   model.updateMatrixWorld(true);
-
-  let maxAbsX = 0;
-  const v = new THREE.Vector3();
-  const tmp = new THREE.Vector3();
-  const skinned = new THREE.Vector3();
-  const matrix = new THREE.Matrix4();
-
+  const map = new Map();
   model.traverse((object) => {
-    if (!object.isSkinnedMesh) return;
-    const position = object.geometry.attributes.position;
-    const skinIndex = object.geometry.attributes.skinIndex;
-    const skinWeight = object.geometry.attributes.skinWeight;
-    const weightGetters = [skinWeight.getX, skinWeight.getY, skinWeight.getZ, skinWeight.getW];
-    const indexGetters = [skinIndex.getX, skinIndex.getY, skinIndex.getZ, skinIndex.getW];
-    const step = Math.max(1, Math.floor(position.count / 3000));
-
-    for (let i = 0; i < position.count; i += step) {
-      v.fromBufferAttribute(position, i);
-      skinned.set(0, 0, 0);
-      let best = -1;
-      let bestWeight = 0;
-      for (let k = 0; k < 4; k++) {
-        const weight = weightGetters[k].call(skinWeight, i);
-        if (weight <= 0) continue;
-        const boneIndex = indexGetters[k].call(skinIndex, i);
-        const bone = object.skeleton.bones[boneIndex];
-        matrix.multiplyMatrices(bone.matrixWorld, object.skeleton.boneInverses[boneIndex]);
-        skinned.addScaledVector(tmp.copy(v).applyMatrix4(matrix), weight);
-        if (weight > bestWeight) {
-          bestWeight = weight;
-          best = boneIndex;
-        }
-      }
-      if (best < 0) continue;
-      const name = object.skeleton.bones[best].name;
-      if (/thumb|index|middle|ring|pinky|Wrist|Elbow/i.test(name)) {
-        maxAbsX = Math.max(maxAbsX, Math.abs(skinned.x));
-      }
-    }
+    if (object.isBone) map.set(object.uuid, object.quaternion.clone());
   });
-  return maxAbsX;
+  return map;
 }
 
-const idleHands = handSpread('Idle', 0);
-const fallHands = handSpread('Fall', 0.25);
-const runHands = handSpread('Run', 0.1);
-check('parado, os braços ficam junto ao corpo', idleHands < 0.75, `mão em x=${idleHands.toFixed(2)} m`);
-check('na queda os braços abrem', fallHands > idleHands + 0.05, `${idleHands.toFixed(2)} → ${fallHands.toFixed(2)} m`);
-check('na corrida os braços ficam flexionados (perto do tronco)', runHands < 0.8, `mão em x=${runHands.toFixed(2)} m`);
+for (const name of ['idle', 'moon_walk']) {
+  const clip = clips.find((c) => c.name === name);
+  const first = poseAt(name, 0);
+  const startBox = measureSkinnedBounds(model);
+  const last = poseAt(name, clip.duration);
+  const endBox = measureSkinnedBounds(model);
 
-const walkFeet = [];
-const walkHeights = [];
-for (let i = 0; i < 10; i++) {
-  const b = boundsAt('Walk', (i / 10) * 0.95);
-  walkFeet.push(b.min.y);
-  walkHeights.push(b.max.y - b.min.y);
+  let maxAngle = 0;
+  for (const [id, quat] of first) maxAngle = Math.max(maxAngle, quat.angleTo(last.get(id)));
+  const boxDelta = Math.max(
+    Math.abs(startBox.min.y - endBox.min.y),
+    Math.abs(startBox.max.y - endBox.max.y),
+    Math.abs(startBox.min.x - endBox.min.x),
+  );
+
+  check(
+    `${name}: fecha o ciclo sem tranco`,
+    maxAngle < 0.02 && boxDelta < 0.05,
+    `Δângulo ${((maxAngle * 180) / Math.PI).toFixed(1)}°, Δbbox ${boxDelta.toFixed(3)} m`,
+  );
 }
-const feetLift = Math.max(...walkFeet) - Math.min(...walkFeet);
-check('na caminhada os pés alternam (passada visível)', feetLift > 0.03, `variação de ${feetLift.toFixed(3)} m`);
-check('não afunda no chão ao caminhar', Math.min(...walkFeet) > idleBounds.min.y - 0.15,
-  `mín ${Math.min(...walkFeet).toFixed(2)} vs ${idleBounds.min.y.toFixed(2)}`);
-check('malha não explode de escala', Math.max(...walkHeights) < (idleBounds.max.y - idleBounds.min.y) * 1.6,
-  `altura máx ${Math.max(...walkHeights).toFixed(2)} m`);
 
-mixer.stopAllAction();
-model.updateMatrixWorld(true);
+console.log('\n[máquina de estados ligada aos clipes do GLB]');
+const rigForAnim = new Rig(model);
+const controller = new AnimationController({ root: model, rig: rigForAnim, embedded: clips });
 
-console.log('\n[animações embutidas]');
-const animationCount = (gltf.animations || []).length;
-check('o arquivo pode não ter clipes (usa procedurais)', animationCount >= 0, `${animationCount} clipe(s)`);
-if (animationCount === 0) {
-  console.log('  → nenhum clipe no GLB: o AnimationController gera Idle/Walk/Run/Jump/Fall do rig.');
+check(
+  'todos os estados usam clipes do GLB (nada cai no procedural)',
+  ['Idle', 'Walk', 'Run', 'Jump', 'Fall', 'Wave'].every((n) => controller.states.get(n)?.source === 'glb'),
+  controller.summary,
+);
+
+const stateActions = ['Idle', 'Walk', 'Run', 'Jump', 'Fall', 'Wave'].map((n) => controller.states.get(n).action);
+check('cada estado tem uma AnimationAction própria', new Set(stateActions).size === stateActions.length,
+  `${new Set(stateActions).size}/${stateActions.length} distintas`);
+
+// Jump e Fall compartilham o clipe "floating": precisam ser actions diferentes
+check(
+  'Jump e Fall não compartilham a mesma action',
+  controller.states.get('Jump').action !== controller.states.get('Fall').action,
+);
+
+for (const [state, expected] of [['Walk', 'moon_walk'], ['Run', 'moon_walk'], ['Jump', 'floating'], ['Fall', 'floating']]) {
+  check(`${state} → clipe "${expected}"`, controller.states.get(state).clip.name.startsWith(expected),
+    controller.states.get(state).clip.name);
 }
+
+controller.setState('Walk', { fade: 0 });
+controller.update(0.1);
+check('setState troca o estado atual', controller.stateName === 'Walk', controller.stateName);
+controller.syncLocomotion(5.6);
+check('corrida acelera o clipe (timeScale > 1)', controller.states.get('Walk').action.getEffectiveTimeScale() !== 1,
+  `${controller.states.get('Walk').action.getEffectiveTimeScale().toFixed(2)}×`);
+
+// ------------------------------------------------------------------ resumo
 
 console.log(`\n${failures === 0 ? '✅' : '❌'} ${total - failures}/${total} verificações passaram.\n`);
 process.exit(failures === 0 ? 0 : 1);

@@ -12,8 +12,8 @@
 
 import * as THREE from 'three';
 
-// O modelo é importado como URL: o Vite serve o arquivo em dev e o copia no build.
-import astronautUrl from '../../Astronaut-Optimized.glb?url';
+// O modelo vive em public/models: o Vite serve em dev e copia no build.
+const ASTRONAUT_URL = '/models/astronaut.glb';
 
 import { Input } from './Input.js';
 import { ThirdPersonCamera } from './CameraRig.js';
@@ -47,6 +47,7 @@ export class Game {
 
     this.clock = new THREE.Clock();
     this.elapsed = 0;
+    this.emoteTime = 0; // tempo restante do clipe de acenar
 
     this._fpsFrames = 0;
     this._fpsTime = 0;
@@ -84,11 +85,11 @@ export class Game {
     this.hud.setProgress(0.34, 'Baixando o astronauta…');
     await nextFrame();
 
-    const astronaut = await loadAstronaut(astronautUrl, {
+    const astronaut = await loadAstronaut(ASTRONAUT_URL, {
       dracoPath: '/draco/',
       targetHeight: WORLD.characterHeight,
       onProgress: (loaded, total) => {
-        const fraction = total > 0 ? loaded / total : Math.min(0.95, loaded / (21 * 1024 * 1024));
+        const fraction = total > 0 ? loaded / total : Math.min(0.95, loaded / (3 * 1024 * 1024));
         this.hud.setProgress(0.34 + fraction * 0.6, `Baixando o astronauta… ${Math.round(fraction * 100)}%`);
       },
     });
@@ -261,16 +262,36 @@ export class Game {
 
     if (this.input.wasPressed('KeyR')) this.player.respawn();
     if (this.input.wasPressed('KeyP')) this.hud.toggleDebug();
+    if (this.input.wasPressed('KeyE')) this._startEmote();
   }
 
   _updatePlayer(dt) {
     this.player.update(dt, this.input, this.cameraRig.yaw);
   }
 
+  /** Toca o clipe de acenar (tecla E), voltando ao estado natural depois. */
+  _startEmote() {
+    const wave = this.anim.states.get('Wave');
+    if (!wave || this.emoteTime > 0) return;
+
+    // só acena parado; em movimento o estado normal tem prioridade
+    if (this.player.horizontalSpeed > 0.4 || !this.player.grounded) return;
+
+    this.emoteTime = wave.clip.duration;
+  }
+
   _updateAnimation(dt) {
     const state = this.player.getAnimationState();
-    this.anim.setState(state.name, { fade: state.name === 'Jump' ? 0.1 : 0.2 });
-    this.anim.syncLocomotion(state.speed);
+
+    if (this.emoteTime > 0) {
+      this.emoteTime -= dt;
+      this.anim.setState('Wave', { fade: 0.15 });
+      if (this.player.horizontalSpeed > 0.4 || !this.player.grounded) this.emoteTime = 0;
+    } else {
+      this.anim.setState(state.name, { fade: state.name === 'Jump' ? 0.1 : 0.2 });
+      this.anim.syncLocomotion(state.speed);
+    }
+
     this.anim.update(dt);
   }
 
