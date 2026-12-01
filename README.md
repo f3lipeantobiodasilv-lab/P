@@ -50,7 +50,7 @@ npm run verify:all
 | `Espaço` | pular (a altura depende do planeta) |
 | Mouse | olhar — clique no cenário para travar o cursor (pointer lock) |
 | `V` | alternar 1ª pessoa (padrão, dentro do capacete) / 3ª pessoa |
-| `G` | trocar de planeta (Lua → Marte → Terra → Júpiter → Titã) |
+| `G` | trocar de planeta (Terra → Lua → Marte → Júpiter → Titã) |
 | Scroll | zoom da câmera (só na 3ª pessoa) |
 | `E` | acenar (toca o clipe `wave`, só parado no chão) |
 | `R` | reaparecer no centro do mapa |
@@ -76,13 +76,46 @@ npm run verify:all
   | `Idle` | `idle` | 8,6 s de respiração/balanço |
   | `Walk` | `moon_walk` | 4,6 s, passada curta de baixa gravidade |
   | `Run` | `moon_walk` | mesmo clipe, acelerado (`refSpeed` 3,6 m/s) |
-  | `Jump` | `floating` recortado (0,1–1,9 s) | sem salto no arquivo: vira um pulo curto |
+  | `Jump` | `floating` recortado (0,1–1,9 s) + pernas geradas | ver "Salto composto" abaixo |
   | `Fall` | `floating` recortado (1,9–4,4 s) | no ar, em loop |
   | `Wave` | `wave` | extra, disparado com `E` |
 
   Se um clipe não existir (outro modelo), o estado cai para o clipe
   **procedural** equivalente gerado em `proceduralClips.js` — o jogo funciona
   com ou sem animações no arquivo.
+### Salto composto: mocap no corpo, pernas geradas
+
+O arquivo não tem clipe de salto; o mais próximo é `floating`, uma captura de
+movimento real de corpo flutuando/caindo. Usá-lo inteiro na decolagem fazia o
+astronauta parecer *pendurado* (pernas soltas, sem impulso). `withJumpLegs()`
+resolve isso trocando só o necessário:
+
+- **mantém byte a byte** as trilhas do mocap: quadril, coluna, braços, cabeça,
+  tornozelos, dedos (266 das 270 trilhas do recorte);
+- **substitui apenas as rotações de fêmur e tíbia** (4 trilhas) por uma curva
+  gerada: impulso estendido → recolhimento com pico em 40 % do clipe →
+  extensão → absorção de pouso. A flexão de joelho vai a **72°**, contra 16° do
+  mocap puro de queda.
+
+`npm run verify:model` compara trilha por trilha: o corpo tem de ser idêntico ao
+mocap e só as 4 trilhas de perna podem ter mudado.
+
+> Nenhuma animação do **Mixamo** foi usada (restrição do projeto). O mocap aqui
+> é o que acompanha o GLB do astronauta (autor Skdiafb, licença CC-BY).
+
+### Cache de módulos (por que "o código novo não aparece")
+
+Duas travas, depois do episódio de uma aba rodando `Game.js` antigo (teclas
+`V`/`G` mortas e `Planeta —` no painel, mesmo com o servidor entregando o código
+certo):
+
+- `vite.config.js` manda `Cache-Control: no-store` em *dev* e *preview*;
+- o HUD mostra uma linha **Build** com data/hora em que o servidor subiu
+  (`__BUILD_STAMP__`, injetado pelo Vite).
+
+Se a data do Build não mudar depois de um deploy, a aba está em cache:
+`Ctrl+Shift+R`.
+
 - **O `floating` não é um salto**: nele o corpo fica ~0,5 m acima do chão (o
   astronauta "levita", o que serve para jato/EVA). Para virar pulo, o clipe é
   recortado e o Game compensa essa elevação em `model.position.y`
