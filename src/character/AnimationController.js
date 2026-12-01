@@ -20,6 +20,7 @@
 
 import * as THREE from 'three';
 import { createProceduralClips } from './proceduralClips.js';
+import { buildProceduralClip } from './pose.js';
 
 /** Estados esperados pelo gameplay e como reconhecê-los num GLB animado. */
 const STATE_DEFINITIONS = {
@@ -91,6 +92,15 @@ export class AnimationController {
       if (definition.trim && !clip.name.includes('#trim')) {
         clip = trimClip(clip, definition.trim[0], definition.trim[1]);
         clip.name = `${clip.name}#trim`;
+      }
+
+      // O mocap de "floating" é um corpo humano em queda com as pernas
+      // penduradas. Como salto, isso lê como "boneco pendurado". Aqui o corpo
+      // continua sendo o mocap (tronco, braços, cabeça, quadril) e SÓ as
+      // pernas recebem uma flexão gerada e cronometrada ao salto.
+      const aliased = Boolean(definition.alias) && embeddedClip && !definition.pattern.test(embeddedClip.name);
+      if (name === 'Jump' && aliased) {
+        clip = withJumpLegs(clip, rig);
       }
 
       if (usedClips.has(clip)) {
@@ -371,6 +381,73 @@ function sampleTrackValue(track, time) {
  * @param {number} end
  * @returns {THREE.AnimationClip}
  */
+/**
+ * ============================================================
+ *  Salto = mocap do corpo + pernas geradas
+ * ============================================================
+ *
+ * O clipe `floating` do GLB (captura de movimento real) descreve um corpo em
+ * queda: as pernas ficam soltas, sem impulso nem aterrissagem. Para ler como
+ * SALTO, este híbrido mantém as trilhas do mocap (quadril, tronco, braços,
+ * cabeça) e troca apenas as DOIS pares de pernas por uma curva gerada:
+ *
+ *   impulso   → joelho estende (u≈0,05)
+ *   subida    → joelho flexiona (pico em u≈0,40)  ← "tuck"
+ *   descida   → perna abre de novo (u≈0,85)
+ *   pouso     → leve flexão de absorção (u≈0,95)
+ *
+ * A curva é uma gaussiana: começa e termina suave, sem tranco no loop do
+ * crossfade. Só as trilhas de fêmur e tíbia são substituídas — tornozelos e
+ * dedos continuam com o mocap, que já os anima bem.
+ */
+export function withJumpLegs(clip, rig) {
+  const J = rig?.joints;
+  if (!J?.thighs || !J?.shins) return clip;
+
+  const legBones = [];
+  for (const side of ['L', 'R']) {
+    const thigh = J.thighs[side];
+    const shin = J.shins[side];
+    if (thigh) legBones.push(thigh);
+    if (shin) legBones.push(shin);
+  }
+  if (!legBones.length) return clip;
+  const legNames = new Set(legBones.map((bone) => bone.name));
+
+  const bell = (u, center, width) => Math.exp(-Math.pow((u - center) / width, 2));
+
+  const overlay = buildProceduralClip({
+    name: `${clip.name}-legs`,
+    duration: clip.duration,
+    loop: false,
+    rig,
+    sample: (pose, u) => {
+      const tuck = bell(u, 0.40, 0.26);   // pernas recolhidas no ar
+      const absorb = bell(u, 0.95, 0.08); // flexão curta de aterrissagem
+      for (const side of ['L', 'R']) {
+        if (J.thighs?.[side]) pose.swing(J.thighs[side], 0.62 * tuck);
+        if (J.shins?.[side]) pose.knee(J.shins[side], 0.10 + 1.15 * tuck + 0.30 * absorb);
+      }
+    },
+  });
+
+  // A troca é cirúrgica: SÓ as rotações de fêmur/tíbia. Posição e escala
+  // desses ossos (constantes no mocap) são preservadas — se fossem descartadas,
+  // as pernas voltariam para a posição de repouso e desmontariam do quadril.
+  const legTracks = overlay.tracks.filter((track) => {
+    const [bone, property] = track.name.split('.');
+    return property === 'quaternion' && legNames.has(bone);
+  });
+  const bodyTracks = clip.tracks.filter((track) => {
+    const [bone, property] = track.name.split('.');
+    return !(property === 'quaternion' && legNames.has(bone));
+  });
+
+  const merged = new THREE.AnimationClip(clip.name, clip.duration, [...bodyTracks, ...legTracks]);
+  merged.userData = { ...clip.userData, composite: 'mocap (corpo) + pernas geradas' };
+  return merged;
+}
+
 export function trimClip(clip, start, end) {
   const duration = Math.max(end - start, 1e-3);
   const tracks = [];

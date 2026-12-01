@@ -25,9 +25,16 @@ export class HUD {
       grounded: $('dbg-grounded'),
       planet: $('dbg-planet'),
       model: $('dbg-model'),
+      build: $('dbg-build'),
     };
 
     this.debugVisible = true;
+
+    // Carimbo do build, injetado pelo Vite (vite.config.js). Se a data aqui for
+    // ANTIGA, a aba está rodando um bundle em cache: recarregue com
+    // Ctrl+Shift+R. Serve para diagnosticar "o código novo não aparece".
+    const stamp = typeof __BUILD_STAMP__ !== 'undefined' ? __BUILD_STAMP__ : 'dev';
+    if (this.fields.build) this.fields.build.textContent = stamp;
   }
 
   /** Atualiza a barra de progresso (0 → 1). */

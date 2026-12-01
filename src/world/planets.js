@@ -46,15 +46,18 @@ export const EARTH_GRAVITY = 9.81;
  * Trocar de planeta em jogo: tecla G (cicla na ordem abaixo).
  */
 export const PLANETS = [
-  { id: 'titan', name: 'Titã', gravity: 1.35, sky: '#c9b98a', hint: 'atmosfera densa, salto altíssimo' },
+  { id: 'earth', name: 'Terra', gravity: 9.81, sky: '#b7cfe8', hint: 'o peso domina: pula baixo' },
   { id: 'moon', name: 'Lua', gravity: 1.62, sky: '#0b1020', hint: 'passada longa e flutuante' },
   { id: 'mars', name: 'Marte', gravity: 3.72, sky: '#c98a63', hint: 'salto médio, ar rarefeito' },
-  { id: 'earth', name: 'Terra', gravity: 9.81, sky: '#b7cfe8', hint: 'o peso domina: pula baixo' },
   { id: 'jupiter', name: 'Júpiter', gravity: 24.79, sky: '#d9b38c', hint: 'quase não sai do chão' },
+  { id: 'titan', name: 'Titã', gravity: 1.35, sky: '#c9b98a', hint: 'atmosfera densa, salto altíssimo' },
 ];
 
-/** Planeta inicial (o terreno do jogo é uma paisagem lunar). */
-export const DEFAULT_PLANET = 'moon';
+/**
+ * Planeta inicial: Terra — é a referência "pesada" (salto de 0,45 m).
+ * A tecla G leva para a Lua, onde o mesmo impulso rende ~2,7 m.
+ */
+export const DEFAULT_PLANET = 'earth';
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 

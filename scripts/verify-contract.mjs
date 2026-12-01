@@ -138,5 +138,26 @@ for (const entry of imports.filter((i) => i.path.startsWith('.'))) {
     missing.length ? `faltam: ${missing.join(', ')}` : 'ok');
 }
 
+// ------------------------------------------- teclas e HUD do planeta
+console.log('\n[teclas V/G e painel de planeta]');
+
+const hudSource = readFileSync(join(__dirname, '..', 'src', 'ui', 'HUD.js'), 'utf8');
+const htmlSource = readFileSync(join(__dirname, '..', 'index.html'), 'utf8');
+const cameraSource = readFileSync(join(__dirname, '..', 'src', 'core', 'CameraRig.js'), 'utf8');
+const planetsSource = readFileSync(join(__dirname, '..', 'src', 'world', 'planets.js'), 'utf8');
+
+check('a tecla V está ligada no Game.js', /'KeyV'/.test(source), (source.match(/KeyV/g) || []).length + ' ocorrência(s)');
+check('a tecla G está ligada no Game.js', /'KeyG'/.test(source));
+check('V chama cameraRig.toggle()', /cameraRig\s*\.\s*toggle\s*\(/.test(source));
+check('G chama _switchPlanet()', /this\._switchPlanet\s*\(/.test(source));
+check('CameraRig expõe toggle()', /\btoggle\s*\(\s*\)\s*\{/.test(cameraSource));
+check('HUD.js escreve no campo de planeta', /planet\.textContent/.test(hudSource));
+check('index.html tem o campo #dbg-planet', /id="dbg-planet"/.test(htmlSource));
+check('index.html tem a linha de build', /id="dbg-build"/.test(htmlSource));
+check('HUD.js mostra o carimbo de build', /__BUILD_STAMP__/.test(hudSource));
+check('planetas têm Terra, Lua, Marte, Júpiter e Titã',
+  ['Terra', 'Lua', 'Marte', 'Júpiter', 'Titã'].every((nome) => planetsSource.includes(`name: '${nome}'`)));
+check('o planeta inicial é a Terra (peso alto, salto baixo)', /DEFAULT_PLANET = 'earth'/.test(planetsSource));
+
 console.log(`\n${failures === 0 ? '✅' : '❌'} ${total - failures}/${total} verificações passaram.\n`);
 process.exit(failures === 0 ? 0 : 1);

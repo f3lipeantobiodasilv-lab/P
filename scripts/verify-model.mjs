@@ -27,7 +27,7 @@ import * as THREE from 'three';
 import draco3d from 'draco3d';
 
 import { Rig, measureSkinnedBounds } from '../src/character/AstronautRig.js';
-import { AnimationController } from '../src/character/AnimationController.js';
+import { AnimationController, trimClip } from '../src/character/AnimationController.js';
 
 let failures = 0;
 let total = 0;
@@ -445,6 +445,70 @@ controller.setState('Idle', { fade: 0 });
 for (let i = 0; i < 90; i++) controller.update(1 / 60);
 check('volta a zero ao andar no chão', Math.abs(controller.bodyOffset) < 0.02,
   `bodyOffset ${controller.bodyOffset.toFixed(3)} m`);
+
+console.log('\n[salto composto: mocap no corpo, pernas geradas]');
+
+{
+  const j = rigForAnim.joints;
+  const jumpClip = jumpState.clip;
+  const legBones = new Set([j.thighs.L, j.thighs.R, j.shins.L, j.shins.R].map((b) => b.name));
+  const isLegQuat = (trackName) => {
+    const [bone, property] = trackName.split('.');
+    return property === 'quaternion' && legBones.has(bone);
+  };
+
+  // ângulo máximo de rotação local de um osso em relação ao repouso
+  const maxDelta = (clip, bone) => {
+    const track = clip.tracks.find((t) => t.name === `${bone.name}.quaternion`);
+    if (!track) return 0;
+    const rest = rigForAnim.rest.get(bone).quat;
+    let max = 0;
+    for (let i = 0; i < track.values.length; i += 4) {
+      const q = new THREE.Quaternion().fromArray(track.values, i);
+      max = Math.max(max, 2 * Math.acos(Math.min(1, Math.abs(q.dot(rest)))));
+    }
+    return max;
+  };
+
+  const kneeJump = maxDelta(jumpClip, j.shins.L);
+  const kneeFall = maxDelta(fallState.clip, j.shins.L);
+  check('o joelho flexiona no salto (recolhe as pernas)', kneeJump > 1.0,
+    `${((kneeJump * 180) / Math.PI).toFixed(0)}° (queda em mocap puro: ${((kneeFall * 180) / Math.PI).toFixed(0)}°)`);
+  check('a flexão é bem maior que a do mocap de queda', kneeJump > kneeFall * 2.5,
+    `${(kneeJump / Math.max(kneeFall, 1e-6)).toFixed(1)}×`);
+
+  // o resto do corpo tem de ser BYTE A BYTE o mocap recortado
+  const sourceClip = clips.find((c) => /float/i.test(c.name));
+  const trimmed = trimClip(sourceClip, 0.1, 1.9);
+  const jumpByTrack = new Map(jumpClip.tracks.map((t) => [t.name, t]));
+  let bodyMismatch = 0;
+  let bodyTracks = 0;
+  let legChanged = 0;
+  for (const track of trimmed.tracks) {
+    const mine = jumpByTrack.get(track.name);
+    if (!mine) { bodyMismatch++; continue; }
+    let same = mine.values.length === track.values.length && mine.times.length === track.times.length;
+    if (same) {
+      for (let i = 0; i < track.values.length; i++) {
+        if (Math.abs(track.values[i] - mine.values[i]) > 1e-6) { same = false; break; }
+      }
+    }
+    if (isLegQuat(track.name)) {
+      if (!same) legChanged++;
+    } else {
+      bodyTracks++;
+      if (!same) bodyMismatch++;
+    }
+  }
+  check('tronco, braços, cabeça e quadril = mocap original, sem alteração',
+    bodyMismatch === 0 && bodyTracks > 200,
+    `${bodyTracks - bodyMismatch}/${bodyTracks} trilhas idênticas`);
+  check('fêmures e tíbias foram substituídos (2 lados)', legChanged === 4, `${legChanged}/4 trilhas trocadas`);
+
+  const footTrack = jumpClip.tracks.find((t) => t.name === `${j.feet.L.name}.quaternion`);
+  check('tornozelos continuam com as trilhas do mocap', Boolean(footTrack) && jumpState.clip.userData?.composite,
+    jumpState.clip.userData?.composite || 'sem composição');
+}
 
 console.log('\n[gravidade afetando a animação]');
 controller.setState('Walk', { fade: 0 });
