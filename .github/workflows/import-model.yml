@@ -1,0 +1,36 @@
+name: Importar modelo animado
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  importar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Baixar o anexo do release e extrair
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p /tmp/dl
+          gh release download astronaut-animado --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir /tmp/dl
+          cd /tmp/dl && unzip -o -q ./*.zip -d ext
+          find ext -name '*.glb' -exec ls -la {} \;
+
+      - name: Publicar o GLB na branch modelo-animado-temp
+        run: |
+          set -e
+          mkdir -p assets
+          cp "$(find /tmp/dl/ext -name '*.glb' | head -n1)" assets/astronaut-animated.glb
+          ls -la assets
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B modelo-animado-temp
+          git add -f assets/astronaut-animated.glb
+          git commit -m "Importa Walking astronaut.glb (branch temporaria)"
+          git push -f origin HEAD:modelo-animado-temp
