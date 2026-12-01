@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Astronauta — Terreno Procedural</title>
+    <meta name="description" content="Protótipo 3D com personagem animado, terreno procedural e câmera em terceira pessoa." />
+  </head>
+  <body>
+    <!-- Canvas WebGL -->
+    <canvas id="viewport"></canvas>
+
+    <!-- ===== HUD ===== -->
+    <div id="hud" class="hidden">
+      <div class="panel panel--controls">
+        <h1>ASTRONAUTA <span>· terreno procedural</span></h1>
+        <ul>
+          <li><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> / <kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd><span>mover</span></li>
+          <li><kbd>Shift</kbd><span>correr</span></li>
+          <li><kbd>Espaço</kbd><span>pular</span></li>
+          <li><kbd>Mouse</kbd><span>orbitar câmera (clique para travar o cursor)</span></li>
+          <li><kbd>Scroll</kbd><span>zoom</span></li>
+          <li><kbd>R</kbd><span>reaparecer no centro</span></li>
+          <li><kbd>P</kbd><span>alternar painel de depuração</span></li>
+        </ul>
+      </div>
+
+      <div class="panel panel--debug" id="debug-panel">
+        <div class="row"><span>FPS</span><b id="dbg-fps">–</b></div>
+        <div class="row"><span>Estado</span><b id="dbg-state">–</b></div>
+        <div class="row"><span>Clipes</span><b id="dbg-clips">–</b></div>
+        <div class="row"><span>Velocidade</span><b id="dbg-speed">–</b></div>
+        <div class="row"><span>Altitude</span><b id="dbg-altitude">–</b></div>
+        <div class="row"><span>Solo</span><b id="dbg-grounded">–</b></div>
+        <div class="row"><span>Modelo</span><b id="dbg-model">–</b></div>
+      </div>
+    </div>
+
+    <!-- ===== Tela de carregamento / erro ===== -->
+    <div id="loader">
+      <div class="loader__box">
+        <div class="loader__title">ASTRONAUTA</div>
+        <div class="loader__subtitle" id="loader-text">Carregando modelo 3D…</div>
+        <div class="loader__bar"><i id="loader-bar"></i></div>
+        <div class="loader__hint" id="loader-hint">Gere o mundo, dobre o terreno, acorde o astronauta.</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
