@@ -37,6 +37,8 @@ npm run verify:all
 #  · verify        → rig + clipes procedurais de fallback (poses medidas nos ossos)
 #  · verify:world  → terreno, salto por planeta, física e câmera (1ª e 3ª pessoa)
 #  · verify:model  → decodifica o GLB, lê os 4 clipes e mede a malha deformada
+#  · verify:contract → confere que todo método que o Game chama existe mesmo
+#                      (evita o clássico "is not a function" só no navegador)
 ```
 
 ## Controles

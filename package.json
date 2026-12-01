@@ -13,8 +13,9 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173",
     "verify": "node scripts/verify-animations.mjs",
     "verify:world": "node scripts/verify-world.mjs",
-    "verify:all": "npm run verify && npm run verify:world && npm run verify:model",
-    "verify:model": "node scripts/verify-model.mjs"
+    "verify:all": "npm run verify && npm run verify:world && npm run verify:model && npm run verify:contract",
+    "verify:model": "node scripts/verify-model.mjs",
+    "verify:contract": "node scripts/verify-contract.mjs"
   },
   "dependencies": {
     "three": "0.171.0"
