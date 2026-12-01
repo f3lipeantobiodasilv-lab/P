@@ -10,6 +10,12 @@
  * - Para o que faltar de verdade, usa os clipes PROCEDURAIS gerados do rig.
  * - Troca de estado com crossfade suave e ajuste de velocidade de reprodução
  *   conforme a velocidade real do personagem (passada sincronizada ao chão).
+ * - O ritmo da passada e do ar é ajustado pela GRAVIDADE do planeta
+ *   (`setGait`): na Lua o clipe toca devagar (passada longa e flutuante), em
+ *   Júpiter toca rápido.
+ * - `floating` é usado como salto/queda, mas o corpo nele fica ~0,5 m acima do
+ *   chão. Aqui essa elevação é MEDIDA nos pés e devolvida em `bodyOffset` para
+ *   o Game compensar — assim o pulo obedece à física em vez de levitar.
  */
 
 import * as THREE from 'three';
@@ -21,9 +27,10 @@ const STATE_DEFINITIONS = {
   Walk: { pattern: /walk|march/i, loop: true, refSpeed: 2.2 },
   // o GLB do astronauta não tem corrida: reaproveita a caminhada, acelerada
   Run: { pattern: /run|sprint|jog(?!_slow)/i, alias: 'moon_walk', loop: true, refSpeed: 3.6 },
-  // e não tem salto: usa a animação de flutuar (o personagem sobe no ar)
-  Jump: { pattern: /jump|leap|hop|takeoff/i, alias: 'floating', loop: false, refSpeed: 0 },
-  Fall: { pattern: /fall|float|air|drop|landing/i, loop: true, refSpeed: 0 },
+  // e não tem salto: usa a animação de flutuar, RECORTADA num trecho curto
+  // (perna estendida logo após o impulso) para ler como pulo, não como levitar
+  Jump: { pattern: /jump|leap|hop|takeoff/i, alias: 'floating', loop: false, refSpeed: 0, trim: [0.1, 1.9] },
+  Fall: { pattern: /fall|float|air|drop|landing/i, loop: true, refSpeed: 0, trim: [1.9, 4.4] },
   // "acenar" é um extra do arquivo, disparado com a tecla E
   Wave: { pattern: /wave|hello|greet/i, loop: false, refSpeed: 0 },
 };
@@ -46,9 +53,17 @@ export class AnimationController {
    */
   constructor({ root, rig, embedded = [] }) {
     this.mixer = new THREE.AnimationMixer(root);
+    this.root = root;
+    this.rig = rig;
     this.states = new Map();
     this.current = null;
     this.currentAction = null;
+
+    // ritmo ajustado pela gravidade (1 = Terra)
+    this.gait = { strideScale: 1, airTimeScale: 1 };
+
+    // compensação vertical do estado atual (em unidades do mundo, pós-escala)
+    this.bodyOffset = 0;
 
     // 1. clipes procedurais (sempre existem, servem de base)
     const procedural = createProceduralClips(rig);
@@ -72,6 +87,12 @@ export class AnimationController {
         continue;
       }
 
+      // recorte opcional do clipe (usado para o salto curto)
+      if (definition.trim && !clip.name.includes('#trim')) {
+        clip = trimClip(clip, definition.trim[0], definition.trim[1]);
+        clip.name = `${clip.name}#trim`;
+      }
+
       if (usedClips.has(clip)) {
         clip = clip.clone();
         clip.name = `${clip.name}#${name}`;
@@ -93,10 +114,83 @@ export class AnimationController {
         refSpeed: definition.refSpeed,
         timeScale: 1,
         source: embeddedClip ? 'glb' : 'procedural',
+        feetLift: 0, // preenchido em _measureFeetLifts()
       });
     }
 
     this.currentName = null;
+    this._measureFeetLifts();
+  }
+
+  /**
+   * Mede, para cada estado, quanto os pés ficam acima/abaixo do idle.
+   * É medido nos OSSOS dos pés (barato) e não na malha: a diferença entre
+   * clipes é o que importa. `floating`, por exemplo, fica ~0,5 m acima.
+   */
+  _measureFeetLifts() {
+    const feet = this._feetBones();
+    if (!feet.length || !this.root) return;
+
+    const idle = this.states.get('Idle');
+    const reference = idle ? this._sampleFootY(idle.clip) : 0;
+
+    for (const state of this.states.values()) {
+      if (!state) continue;
+      state.feetLift = this._sampleFootY(state.clip) - reference;
+    }
+
+    // deixa o esqueleto limpo para o primeiro frame do jogo
+    this.mixer.stopAllAction();
+    this.root.updateMatrixWorld(true);
+  }
+
+  /**
+   * Ossos que representam o apoio no chão (tornozelos + dedos).
+   * Quanto mais perto da sola, melhor a estimativa da altura do corpo.
+   */
+  _feetBones() {
+    const joints = this.rig?.joints;
+    if (!joints) return [];
+    return [joints.feet?.L, joints.feet?.R, joints.toes?.L, joints.toes?.R].filter(Boolean);
+  }
+
+  /** Menor altura (y) dos ossos dos pés ao longo de um clipe. */
+  _sampleFootY(clip, samples = 6) {
+    const feet = this._feetBones();
+    if (!clip || !feet.length) return 0;
+
+    // as actions dos estados nascem com peso 0 (para não aparecerem no
+    // primeiro frame): sem devolver o peso para 1, o mixer não escreve nada
+    // nos ossos e a medição leria a bind pose em todos os clipes
+    const action = this.mixer.clipAction(clip);
+    action.reset();
+    action.setEffectiveWeight(1);
+    action.play();
+
+    const point = new THREE.Vector3();
+    let lowest = Infinity;
+    for (let i = 0; i <= samples; i++) {
+      this.mixer.setTime((clip.duration * i) / samples);
+      this.root.updateMatrixWorld(true);
+      for (const bone of feet) lowest = Math.min(lowest, bone.getWorldPosition(point).y);
+    }
+
+    action.setEffectiveWeight(0);
+    action.stop();
+    return Number.isFinite(lowest) ? lowest : 0;
+  }
+
+  /**
+   * Ajusta o ritmo das animações à gravidade do planeta.
+   * @param {object} gait
+   * @param {number} gait.strideScale passada mais longa (e lenta) em gravidade baixa
+   * @param {number} gait.airTimeScale ritmo do clipe no ar
+   */
+  setGait({ strideScale = 1, airTimeScale = 1 } = {}) {
+    this.gait.strideScale = strideScale;
+    this.gait.airTimeScale = airTimeScale;
+    if (this.current) this.syncLocomotion(this.lastSpeed || 0);
+    return this;
   }
 
   /**
@@ -193,15 +287,124 @@ export class AnimationController {
    */
   syncLocomotion(speed) {
     const state = this.current;
-    if (!state || !state.refSpeed) return;
+    if (!state) return;
 
-    const ratio = THREE.MathUtils.clamp(speed / state.refSpeed, 0.6, 1.5);
-    state.timeScale = ratio;
-    state.action.setEffectiveTimeScale(ratio);
+    this.lastSpeed = speed;
+
+    let timeScale = 1;
+
+    if (state.refSpeed > 0) {
+      // passada: em gravidade baixa o clipe é mais lento (strideScale > 1)
+      timeScale = THREE.MathUtils.clamp(speed / (state.refSpeed * this.gait.strideScale), 0.45, 1.6);
+    } else if (state.name === 'Jump' || state.name === 'Fall') {
+      // no ar: Lua toca devagar (flutua), Júpiter toca rápido (cai seco)
+      timeScale = this.gait.airTimeScale;
+    }
+
+    state.timeScale = timeScale;
+    state.action.setEffectiveTimeScale(timeScale);
   }
 
-  /** Avança o mixer. */
+  /**
+   * Avança o mixer e atualiza a compensação vertical do corpo.
+   * @param {number} dt
+   */
   update(dt) {
     this.mixer.update(dt);
+
+    // estados "no ar" (floating) deixam os pés ~0,5 m acima do chão: aqui essa
+    // diferença é desfeita para o salto seguir a física, não o clipe.
+    const target = this.current ? -this.current.feetLift : 0;
+    const smoothing = 1 - Math.exp(-16 * Math.max(dt, 0));
+    this.bodyOffset += (target - this.bodyOffset) * smoothing;
   }
+}
+
+/**
+ * Valor (interpolado linearmente) de uma trilha num instante.
+ * @param {THREE.KeyframeTrack} track
+ * @param {number} time
+ * @returns {number[]}
+ */
+function sampleTrackValue(track, time) {
+  const size = track.getValueSize();
+  const times = track.times;
+  const out = new Array(size);
+
+  if (times.length === 0) return out.fill(0);
+  if (time <= times[0]) {
+    for (let k = 0; k < size; k++) out[k] = track.values[k];
+    return out;
+  }
+
+  const last = times.length - 1;
+  if (time >= times[last]) {
+    for (let k = 0; k < size; k++) out[k] = track.values[last * size + k];
+    return out;
+  }
+
+  let index = 0;
+  while (index < last - 1 && times[index + 1] < time) index++;
+
+  const t0 = times[index];
+  const t1 = times[index + 1];
+  const alpha = t1 > t0 ? (time - t0) / (t1 - t0) : 0;
+
+  for (let k = 0; k < size; k++) {
+    const a = track.values[index * size + k];
+    const b = track.values[(index + 1) * size + k];
+    out[k] = a + (b - a) * alpha;
+  }
+  return out;
+}
+
+/**
+ * Recorta um clipe entre dois tempos (s) e reindexa as trilhas para começar
+ * em zero. Usado para transformar `floating` num salto curto.
+ *
+ * Trilhas que ficam sem chaves na janela (o otimizador do GLB deixa muitas
+ * trilhas constantes com só 2 chaves) são reconstruídas com o valor
+ * interpolado nos extremos da janela — nunca com chaves fora de ordem.
+ *
+ * @param {THREE.AnimationClip} clip
+ * @param {number} start
+ * @param {number} end
+ * @returns {THREE.AnimationClip}
+ */
+export function trimClip(clip, start, end) {
+  const duration = Math.max(end - start, 1e-3);
+  const tracks = [];
+
+  for (const track of clip.tracks) {
+    const size = track.getValueSize();
+    const times = [];
+    const values = [];
+
+    for (let i = 0; i < track.times.length; i++) {
+      const time = track.times[i];
+      if (time < start || time > end) continue;
+
+      const shifted = time - start;
+      // chaves fora de ordem (ou duplicadas) quebram o interpolador
+      if (times.length > 0 && shifted <= times[times.length - 1]) continue;
+
+      times.push(shifted);
+      for (let k = 0; k < size; k++) values.push(track.values[i * size + k]);
+    }
+
+    if (times.length < 2) {
+      const first = sampleTrackValue(track, start);
+      const last = sampleTrackValue(track, end);
+
+      times.length = 0;
+      values.length = 0;
+      times.push(0, duration);
+      for (let k = 0; k < size; k++) values.push(first[k]); // chave 0
+      for (let k = 0; k < size; k++) values.push(last[k]); // chave 1
+    }
+
+    tracks.push(new track.constructor(track.name, times, values));
+  }
+
+  return new THREE.AnimationClip(clip.name, duration, tracks);
 }

@@ -420,6 +420,51 @@ controller.syncLocomotion(5.6);
 check('corrida acelera o clipe (timeScale > 1)', controller.states.get('Walk').action.getEffectiveTimeScale() !== 1,
   `${controller.states.get('Walk').action.getEffectiveTimeScale().toFixed(2)}×`);
 
+console.log('\n[salto adaptado (clipe recortado + compensação de altura)]');
+
+const jumpState = controller.states.get('Jump');
+const fallState = controller.states.get('Fall');
+const idleState = controller.states.get('Idle');
+
+check('o clipe de salto é um recorte curto do floating', jumpState.clip.duration < 2.1 && jumpState.clip.name.includes('trim'),
+  `${jumpState.clip.duration.toFixed(2)} s`);
+check('o clipe de queda é outro recorte (em loop)', fallState.clip.duration < 3.2, `${fallState.clip.duration.toFixed(2)} s`);
+check('idle não tem elevação (referência)', Math.abs(idleState.feetLift) < 0.02, `lift ${idleState.feetLift.toFixed(3)} m`);
+check('o salto mede a elevação do corpo (~0,5 m acima do chão)', jumpState.feetLift > 0.3,
+  `lift ${jumpState.feetLift.toFixed(2)} m`);
+
+// a compensação deve levar o corpo de volta ao chão
+controller.setState('Jump', { fade: 0 });
+for (let i = 0; i < 60; i++) controller.update(1 / 60);
+check('compensação vertical anula a elevação do clipe',
+  Math.abs(controller.bodyOffset + jumpState.feetLift) < 0.02,
+  `bodyOffset ${controller.bodyOffset.toFixed(2)} m`);
+
+// voltando ao chão: compensação tem de sumir
+controller.setState('Idle', { fade: 0 });
+for (let i = 0; i < 90; i++) controller.update(1 / 60);
+check('volta a zero ao andar no chão', Math.abs(controller.bodyOffset) < 0.02,
+  `bodyOffset ${controller.bodyOffset.toFixed(3)} m`);
+
+console.log('\n[gravidade afetando a animação]');
+controller.setState('Walk', { fade: 0 });
+controller.setGait({ strideScale: 1, airTimeScale: 1 });
+controller.syncLocomotion(2.5);
+const earthCadence = controller.states.get('Walk').action.getEffectiveTimeScale();
+
+controller.setGait({ strideScale: 1.57, airTimeScale: 0.6 });
+controller.syncLocomotion(2.5);
+const moonCadence = controller.states.get('Walk').action.getEffectiveTimeScale();
+
+check('na Lua a passada toca mais devagar que na Terra', moonCadence < earthCadence * 0.75,
+  `${moonCadence.toFixed(2)}× vs ${earthCadence.toFixed(2)}×`);
+
+controller.setState('Fall', { fade: 0 });
+controller.syncLocomotion(0);
+check('no ar o ritmo segue a gravidade (Lua = câmera lenta)',
+  Math.abs(controller.states.get('Fall').action.getEffectiveTimeScale() - 0.6) < 1e-6,
+  `${controller.states.get('Fall').action.getEffectiveTimeScale().toFixed(2)}×`);
+
 // ------------------------------------------------------------------ resumo
 
 console.log(`\n${failures === 0 ? '✅' : '❌'} ${total - failures}/${total} verificações passaram.\n`);

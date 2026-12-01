@@ -22,6 +22,7 @@ export class HUD {
       speed: $('dbg-speed'),
       altitude: $('dbg-altitude'),
       grounded: $('dbg-grounded'),
+      planet: $('dbg-planet'),
       model: $('dbg-model'),
     };
 
@@ -68,9 +69,10 @@ export class HUD {
    * @param {number} stats.speed
    * @param {number} stats.altitude
    * @param {boolean} stats.grounded
+   * @param {string} stats.planet
    * @param {string} stats.model
    */
-  updateStats({ fps, state, clips, speed, altitude, grounded, model }) {
+  updateStats({ fps, state, clips, speed, altitude, grounded, planet, model }) {
     const f = this.fields;
     f.fps.textContent = fps.toFixed(0);
     f.state.textContent = state;
@@ -78,6 +80,7 @@ export class HUD {
     f.speed.textContent = `${speed.toFixed(2)} m/s`;
     f.altitude.textContent = `${altitude.toFixed(1)} m`;
     f.grounded.textContent = grounded ? 'sim' : 'não';
+    if (f.planet) f.planet.textContent = planet;
     f.model.textContent = model;
   }
 }

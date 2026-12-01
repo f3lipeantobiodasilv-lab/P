@@ -4,7 +4,11 @@ Protótipo jogável sobre o astronauta riggado do repositório
 (`public/models/astronaut.glb`, **90 ossos** e **4 clipes de animação
 embutidos**), controlado por uma máquina de estados que troca de clipe com
 crossfade, caminhando por um **terreno gerado por ruído** com colisão real,
-câmera em terceira pessoa e sombras.
+**câmera em primeira pessoa dentro do capacete** e sombras.
+
+A física e a animação mudam com o **planeta** (tecla `G`): gravidade, peso,
+altura do salto e até o ritmo da passada saem de uma tabela em
+`src/world/planets.js`.
 
 Stack: **Three.js 0.171 + Vite 6** (o diretório não tinha engine configurada).
 
@@ -31,7 +35,7 @@ Verificações automáticas (rodam sem navegador):
 ```bash
 npm run verify:all
 #  · verify        → rig + clipes procedurais de fallback (poses medidas nos ossos)
-#  · verify:world  → terreno, física do jogador, salto e câmera
+#  · verify:world  → terreno, salto por planeta, física e câmera (1ª e 3ª pessoa)
 #  · verify:model  → decodifica o GLB, lê os 4 clipes e mede a malha deformada
 ```
 
@@ -41,9 +45,11 @@ npm run verify:all
 | --- | --- |
 | `W A S D` / setas | mover (relativo à câmera) |
 | `Shift` | correr |
-| `Espaço` | pular |
-| Mouse | orbitar a câmera — clique para travar o cursor (pointer lock) |
-| Scroll | zoom |
+| `Espaço` | pular (a altura depende do planeta) |
+| Mouse | olhar — clique no cenário para travar o cursor (pointer lock) |
+| `V` | alternar 1ª pessoa (padrão, dentro do capacete) / 3ª pessoa |
+| `G` | trocar de planeta (Lua → Marte → Terra → Júpiter → Titã) |
+| Scroll | zoom da câmera (só na 3ª pessoa) |
 | `E` | acenar (toca o clipe `wave`, só parado no chão) |
 | `R` | reaparecer no centro do mapa |
 | `P` | mostrar/ocultar painel de depuração |
@@ -68,13 +74,20 @@ npm run verify:all
   | `Idle` | `idle` | 8,6 s de respiração/balanço |
   | `Walk` | `moon_walk` | 4,6 s, passada curta de baixa gravidade |
   | `Run` | `moon_walk` | mesmo clipe, acelerado (`refSpeed` 3,6 m/s) |
-  | `Jump` | `floating` | o arquivo não tem salto: o corpo sobe flutuando |
-  | `Fall` | `floating` | no ar, em loop |
+  | `Jump` | `floating` recortado (0,1–1,9 s) | sem salto no arquivo: vira um pulo curto |
+  | `Fall` | `floating` recortado (1,9–4,4 s) | no ar, em loop |
   | `Wave` | `wave` | extra, disparado com `E` |
 
   Se um clipe não existir (outro modelo), o estado cai para o clipe
   **procedural** equivalente gerado em `proceduralClips.js` — o jogo funciona
   com ou sem animações no arquivo.
+- **O `floating` não é um salto**: nele o corpo fica ~0,5 m acima do chão (o
+  astronauta "levita", o que serve para jato/EVA). Para virar pulo, o clipe é
+  recortado e o Game compensa essa elevação em `model.position.y`
+  (`anim.bodyOffset`), então quem manda na altura é a física. A medida é feita
+  nos ossos dos pés (tornozelo + dedo) na inicialização.
+- O ritmo é ajustado pela gravidade (`setGait`): na Lua a passada toca mais
+  devagar (0,72×) e o ar em câmera lenta (0,60×); na Terra fica 1×.
 - As poses procedurais são escritas em **eixos do personagem** (+X esquerda,
   +Y cima, +Z frente) e convertidas para o espaço local de cada osso pela
   fórmula
@@ -87,6 +100,31 @@ npm run verify:all
 - Máquina de estados: `Idle → Walk → Run` (+ `Jump` / `Fall` no ar), com
   `crossFadeFrom` (0,1–0,2 s) e `timeScale` sincronizado à velocidade real
   (a passada não "patina", dentro dos limites do clipe: 0,6×–1,5×).
+
+### 1.1 Gravidade, planetas e peso
+
+`src/world/planets.js` guarda a tabela e deriva a física de três dados:
+
+```
+peso    = massa × gravidade          (N)
+v0      = impulso das pernas / massa (m/s)   ← o mesmo em todo lugar
+altura  = v0² / (2 × gravidade)      (m)
+tempo no ar = 2 × v0 / gravidade     (s)
+```
+
+| Planeta | g (m/s²) | peso | salto | no ar | passada |
+| --- | --- | --- | --- | --- | --- |
+| Titã | 1,35 | 176 N | 3,00 m (teto) | 3,8 s | 1,64× |
+| Lua | 1,62 | 211 N | 2,70 m | 3,3 s | 1,57× |
+| Marte | 3,72 | 484 N | 1,18 m | 1,4 s | 1,27× |
+| Terra | 9,81 | 1275 N | 0,45 m | 0,5 s | 1,00× |
+| Júpiter | 24,79 | 3223 N | 0,18 m | 0,2 s | 1,00× |
+
+O astronauta tem massa de 130 kg e as pernas entregam sempre o mesmo impulso
+(430 N·s) — por isso o peso da Terra come o salto e a Lua o multiplica. A
+gravidade usada no jogo é a do planeta × 1,25 (`GRAVITY_FEEL`), só para o
+ritmo não ficar arrastado. Em gravidade baixa o atrito do chão cai (ele
+escorrega ao frear) e a passada fica mais longa e lenta.
 
 ### 2. Terreno procedural
 
@@ -109,9 +147,11 @@ npm run verify:all
   (0,12 s) e *jump buffer* (0,16 s).
 - Encostas acima de ~63° (ou degraus > 45 cm) funcionam como parede — e o
   personagem **escorrega** pela encosta em vez de travar.
-- Câmera em terceira pessoa com órbita, zoom, amortecimento exponencial,
-  colisão com o terreno (o boom encurta em vez de atravessar morros) e FOV que
-  abre ao correr.
+- **Câmera em 1ª pessoa** (padrão): fica exatamente no osso da cabeça, com a
+  viseira escondida, *head bob* ao andar, mergulho ao pousar e o corpo travado
+  na direção do olhar. Nunca atravessa o terreno.
+- **3ª pessoa** (`V`): órbita, zoom, amortecimento exponencial, colisão com o
+  terreno (o boom encurta em vez de atravessar morros) e FOV que abre ao correr.
 
 ---
 
@@ -122,7 +162,8 @@ index.html                  HUD + tela de carregamento
 src/main.js                 bootstrap
 src/core/Game.js            cena, luzes, loop, orquestração
 src/core/Input.js           teclado + mouse (pointer lock / arrasto)
-src/core/CameraRig.js       câmera em 3ª pessoa com colisão
+src/core/CameraRig.js       câmera em 1ª pessoa (cabeça) e 3ª pessoa
+src/world/planets.js        planetas: gravidade, peso, salto e ritmo da passada
 src/world/noise.js          Simplex 2D + FBM (seed determinística)
 src/world/Terrain.js        heightfield, malha com cores, consultas de colisão
 src/world/Props.js          rochas e pinheiros instanciados
@@ -145,8 +186,10 @@ scripts/copy-draco.mjs      copia o decoder Draco para public/draco
 | outro mundo | `WORLD.seed` em `src/core/Game.js` |
 | terreno maior/mais detalhado | `WORLD.size`, `WORLD.segments` |
 | altura do personagem | `WORLD.characterHeight` |
-| velocidade / salto / gravidade | `PLAYER_CONFIG` em `src/player/PlayerController.js` |
-| suavidade e distância da câmera | `src/core/CameraRig.js` |
+| velocidade base / atrito / coyote time | `PLAYER_CONFIG` em `src/player/PlayerController.js` |
+| gravidade, peso e salto | `PLANETS`, `ASTRONAUT` e `GRAVITY_FEEL` em `src/world/planets.js` |
+| suavidade, distância e FOV da câmera | `src/core/CameraRig.js` |
+| ponto dos olhos dentro do capacete | `eyeOffset` em `src/core/CameraRig.js` |
 | trocar clipe de um estado | `STATE_DEFINITIONS` em `src/character/AnimationController.js` |
 | novas animações procedurais | funções em `src/character/proceduralClips.js` |
 | nome/velocidade da passada | `refSpeed` de `Walk`/`Run` no `AnimationController` |

@@ -7,7 +7,8 @@
  *  - renderer, cena, câmera, luzes e céu;
  *  - terreno procedural + vegetação;
  *  - carregamento do astronauta, rig e máquina de animação;
- *  - loop principal (input → física → animação → câmera → render).
+ *  - loop principal (input → física → animação → câmera → render);
+ *  - planeta atual (gravidade/peso/salto) e modo de câmera (1ª/3ª pessoa).
  */
 
 import * as THREE from 'three';
@@ -16,13 +17,14 @@ import * as THREE from 'three';
 const ASTRONAUT_URL = '/models/astronaut.glb';
 
 import { Input } from './Input.js';
-import { ThirdPersonCamera } from './CameraRig.js';
+import { CameraRig } from './CameraRig.js';
 import { Terrain } from '../world/Terrain.js';
 import { createSky } from '../world/Sky.js';
 import { createScatter } from '../world/Props.js';
 import { loadAstronaut } from '../character/AstronautRig.js';
 import { AnimationController } from '../character/AnimationController.js';
 import { PlayerController, PLAYER_CONFIG } from '../player/PlayerController.js';
+import { DEFAULT_PLANET, findPlanet, gravityProfile, nextPlanet } from '../world/planets.js';
 
 // ---------------------------------------------------------------- constantes
 
@@ -48,6 +50,14 @@ export class Game {
     this.clock = new THREE.Clock();
     this.elapsed = 0;
     this.emoteTime = 0; // tempo restante do clipe de acenar
+
+    // planeta define gravidade, peso, salto e ritmo da passada
+    this.planet = findPlanet(DEFAULT_PLANET);
+    this.profile = gravityProfile(this.planet);
+
+    // posição mundial da cabeça (usada pela câmera em 1ª pessoa)
+    this._headPosition = new THREE.Vector3();
+    this.visorMeshes = [];
 
     this._fpsFrames = 0;
     this._fpsTime = 0;
@@ -97,6 +107,7 @@ export class Game {
     this.rig = astronaut.rig;
     this.model = astronaut.model;
     this.characterHeight = astronaut.height;
+    this.feetOffsetY = astronaut.feetOffsetY;
 
     // o modelo já vem escalado e com os pés na origem do grupo (loadAstronaut)
     this.visual = new THREE.Group();
@@ -104,11 +115,26 @@ export class Game {
     this.visual.add(this.model);
     this.scene.add(this.visual);
 
+    // a placa escura da viseira fica na frente dos olhos: some na 1ª pessoa
+    this.model.traverse((object) => {
+      if (!object.isMesh) return;
+      const material = Array.isArray(object.material) ? object.material[0] : object.material;
+      const vertices = object.geometry?.getAttribute('position')?.count ?? 0;
+      if (!material?.map && vertices > 0 && vertices <= 16) {
+        this.visorMeshes.push(object);
+        object.userData.isVisor = true;
+      }
+    });
+
     // --- animação (usa clipes embutidos se existirem; senão, procedurais)
     this.anim = new AnimationController({
       root: this.model,
       rig: this.rig,
       embedded: astronaut.animations,
+    });
+    this.anim.setGait({
+      strideScale: this.profile.strideScale,
+      airTimeScale: this.profile.airTimeScale,
     });
 
     console.info(
@@ -119,12 +145,19 @@ export class Game {
     );
 
     // --- jogador + câmera
-    this.player = new PlayerController({ visual: this.visual, terrain: this.terrain });
+    this.player = new PlayerController({
+      visual: this.visual,
+      terrain: this.terrain,
+      profile: this.profile,
+    });
 
-    this.cameraRig = new ThirdPersonCamera(this.camera, {
+    // câmera começa em 1ª pessoa, exatamente na cabeça
+    this.cameraRig = new CameraRig(this.camera, {
       terrain: this.terrain,
       targetHeight: astronaut.height,
+      mode: 'first',
     });
+    this._applyCameraMode();
 
     this.input = new Input(this.canvas);
 
@@ -132,12 +165,11 @@ export class Game {
     this.anim.update(0);
 
     // posiciona a câmera já no lugar certo (sem "viagem" no primeiro frame)
-    this.cameraRig.update(0.016, this.player.position, 0);
+    this._updateHeadPosition();
+    this.cameraRig.update(0.016, this.player.position, 0, this._headPosition);
 
     this.hud.setProgress(1, 'Pronto.');
-    this.hud.setHint(
-      `Mundo #${WORLD.seed} · ${this.rig.bones.length} ossos · ${this.anim.summary}`,
-    );
+    this.hud.setHint(this._planetHint());
 
     this.hud.updateStats({
       fps: 0,
@@ -263,10 +295,49 @@ export class Game {
     if (this.input.wasPressed('KeyR')) this.player.respawn();
     if (this.input.wasPressed('KeyP')) this.hud.toggleDebug();
     if (this.input.wasPressed('KeyE')) this._startEmote();
+    if (this.input.wasPressed('KeyV')) {
+      this.cameraRig.toggle();
+      this._applyCameraMode();
+    }
+    if (this.input.wasPressed('KeyG')) this._switchPlanet(nextPlanet(this.planet.id));
   }
 
   _updatePlayer(dt) {
+    // na 1ª pessoa o corpo acompanha a câmera (não gira sozinho para onde anda)
+    this.player.lockFacing = this.cameraRig.isFirstPerson;
     this.player.update(dt, this.input, this.cameraRig.yaw);
+  }
+
+  /** Ajusta o que depende do modo de câmera (viseira some na 1ª pessoa). */
+  _applyCameraMode() {
+    const firstPerson = this.cameraRig.isFirstPerson;
+    for (const mesh of this.visorMeshes) mesh.visible = !firstPerson;
+  }
+
+  /** Troca de planeta: recalcula física e ritmo das animações. */
+  _switchPlanet(planet) {
+    this.planet = planet;
+    this.profile = gravityProfile(planet);
+
+    this.player.setProfile(this.profile);
+    this.anim.setGait({
+      strideScale: this.profile.strideScale,
+      airTimeScale: this.profile.airTimeScale,
+    });
+    if (this.hemisphere) this.hemisphere.color.set(planet.sky);
+
+    this.hud.setHint(this._planetHint());
+    return this.profile;
+  }
+
+  /** Texto de status do planeta (mostrado na tela). */
+  _planetHint() {
+    const p = this.profile;
+    return (
+      `${this.planet.name} · g ${this.planet.gravity.toFixed(2)} m/s² · ` +
+      `peso ${p.weight.toFixed(0)} N · salto ${p.jumpHeight.toFixed(2)} m ` +
+      `(${p.airTime.toFixed(2)} s no ar) · passada ${p.strideScale.toFixed(2)}×`
+    );
   }
 
   /** Toca o clipe de acenar (tecla E), voltando ao estado natural depois. */
@@ -293,12 +364,24 @@ export class Game {
     }
 
     this.anim.update(dt);
+
+    // salto/queda usam o clipe "floating", que mantém o corpo ~0,5 m acima do
+    // chão. A compensação devolve o corpo ao chão para o pulo seguir a física.
+    this.model.position.y = this.feetOffsetY + this.anim.bodyOffset;
+  }
+
+  /** Posição mundial do osso da cabeça (para a câmera em 1ª pessoa). */
+  _updateHeadPosition() {
+    const head = this.rig?.joints?.head;
+    if (head) head.getWorldPosition(this._headPosition);
+    else this._headPosition.copy(this.player.position);
   }
 
   _updateCamera(dt) {
     if (this.player.justLanded) this.cameraRig.addImpact(this.player.landingImpact);
     const speedRatio = this.player.horizontalSpeed / PLAYER_CONFIG.runSpeed;
-    this.cameraRig.update(dt, this.player.position, speedRatio);
+    this._updateHeadPosition();
+    this.cameraRig.update(dt, this.player.position, speedRatio, this._headPosition);
 
     // o domo do céu acompanha a câmera (fica sempre ao redor do jogador)
     this.sky.position.copy(this.camera.position);
@@ -337,6 +420,7 @@ export class Game {
       speed: this.player.horizontalSpeed,
       altitude: this.player.position.y,
       grounded: this.player.grounded,
+      planet: `${this.planet.name} · ${this.profile.gravity.toFixed(1)} m/s² · ${this.cameraRig.isFirstPerson ? '1ª' : '3ª'} pessoa`,
       model: `${this.characterHeight.toFixed(2)} m · ${this.rig.bones.length} ossos`,
     });
   }

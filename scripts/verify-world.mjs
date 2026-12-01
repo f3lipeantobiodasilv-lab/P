@@ -18,7 +18,8 @@ import * as THREE from 'three';
 
 import { Terrain } from '../src/world/Terrain.js';
 import { PlayerController } from '../src/player/PlayerController.js';
-import { ThirdPersonCamera } from '../src/core/CameraRig.js';
+import { CameraRig } from '../src/core/CameraRig.js';
+import { PLANETS, gravityProfile } from '../src/world/planets.js';
 
 let failures = 0;
 let total = 0;
@@ -133,28 +134,81 @@ check('nunca afunda no terreno', maxSink < 1e-6, `máx ${maxSink.toExponential(1
 check('anda pelo mundo', distance > 8, `${distance.toFixed(1)} m em 10 s`);
 check('fica no chão em terreno irregular', groundedFrames > 570, `${groundedFrames}/600 frames`);
 
-// ------------------------------------------------------------------- salto
-console.log('\n[salto]');
+// -------------------------------------------------------- salto por planeta
+console.log('\n[salto por planeta]');
+
+/** Simula um salto parado e devolve altura máxima e tempo no ar. */
+function simulateJump(profile) {
+  const jumper = new PlayerController({
+    visual: new THREE.Group(),
+    terrain,
+    profile,
+  });
+  jumper.respawn();
+  for (let i = 0; i < 20; i++) jumper.update(DT, fakeInput(), 0);
+
+  const baseY = terrain.heightAt(jumper.position.x, jumper.position.z);
+  let apex = 0;
+  let airborne = 0;
+
+  for (let i = 0; i < 900; i++) {
+    jumper.update(DT, fakeInput({ jump: i === 0 }), 0);
+    apex = Math.max(apex, jumper.position.y - baseY);
+    if (!jumper.grounded) airborne++;
+    else if (airborne > 2) break;
+  }
+
+  return { apex, airTime: airborne * DT, jumper };
+}
+
+const jumpResults = [];
+for (const planet of PLANETS) {
+  const profile = gravityProfile(planet);
+  const result = simulateJump(profile);
+  jumpResults.push({ planet, profile, ...result });
+
+  const error = Math.abs(result.apex - profile.jumpHeight) / Math.max(profile.jumpHeight, 0.05);
+  // a simulação integra em passos de 1/60 s, então saltos curtos (Júpiter)
+  // perdem alguns centímetros por amostragem — daí a tolerância absoluta
+  check(
+    `${planet.name}: salto ≈ ${profile.jumpHeight.toFixed(2)} m`,
+    error < 0.12 || Math.abs(result.apex - profile.jumpHeight) < 0.04,
+    `medido ${result.apex.toFixed(2)} m (peso ${profile.weight.toFixed(0)} N, ${result.airTime.toFixed(2)} s no ar)`,
+  );
+}
+
+const earthJump = jumpResults.find((r) => r.planet.id === 'earth');
+const moonJump = jumpResults.find((r) => r.planet.id === 'moon');
+const jupiterJump = jumpResults.find((r) => r.planet.id === 'jupiter');
+
+check('na Terra o peso segura o salto (baixo)', earthJump.apex < 0.7, `${earthJump.apex.toFixed(2)} m`);
+check('na Lua o mesmo impulso rende muito mais', moonJump.apex > 3 * earthJump.apex,
+  `${moonJump.apex.toFixed(2)} m vs ${earthJump.apex.toFixed(2)} m`);
+check('em Júpiter é só um pulinho', jupiterJump.apex < 0.35, `${jupiterJump.apex.toFixed(2)} m`);
+check(
+  'altura do salto cai conforme a gravidade cresce',
+  jumpResults
+    .slice()
+    .sort((a, b) => a.planet.gravity - b.planet.gravity)
+    .every((r, i, list) => i === 0 || r.apex <= list[i - 1].apex + 1e-6),
+  jumpResults.map((r) => `${r.planet.name} ${r.apex.toFixed(2)}`).join(' · '),
+);
+check(
+  'ninguém atravessa o chão ao pousar',
+  jumpResults.every((r) => r.jumper.position.y >= terrain.heightAt(r.jumper.position.x, r.jumper.position.z) - 1e-6),
+);
+
+// pouso e "grudar" no chão continuam funcionando no planeta padrão
 player.respawn();
 for (let i = 0; i < 30; i++) player.update(DT, fakeInput(), 0);
-
-const groundY = terrain.heightAt(player.position.x, player.position.z);
-let apex = 0;
 let landedAt = -1;
 let airborneFrames = 0;
-
-for (let i = 0; i < 120; i++) {
-  const input = fakeInput({ jump: i === 0 });
-  player.update(DT, input, 0);
-  apex = Math.max(apex, player.position.y - groundY);
+for (let i = 0; i < 240; i++) {
+  player.update(DT, fakeInput({ jump: i === 0 }), 0);
   if (!player.grounded) airborneFrames++;
   else if (airborneFrames > 2 && landedAt < 0) landedAt = i;
 }
-
-check('o salto tira o personagem do chão', apex > 0.7, `altura máx ${apex.toFixed(2)} m`);
-check('altura do salto é razoável (≈1,15 m)', apex < 1.6, `${apex.toFixed(2)} m`);
-check('pousa de volta', landedAt > 0, `${(landedAt / 60).toFixed(2)} s no ar`);
-check('não atravessa o chão ao pousar', player.position.y >= terrain.heightAt(player.position.x, player.position.z) - 1e-6);
+check('pousa de volta', landedAt > 0, `${(landedAt / 60).toFixed(2)} s de simulação`);
 
 // --------------------------------------------------------- 3. parede íngreme
 console.log('\n[encostas]');
@@ -191,11 +245,14 @@ check('parede vertical bloqueia o avanço', wallPlayer.position.x < 0.05, `x=${w
 // ------------------------------------------------------------------ 4. câmera
 console.log('\n[câmera]');
 const camera = new THREE.PerspectiveCamera(58, 16 / 9, 0.1, 3000);
-const rig = new ThirdPersonCamera(camera, { terrain, targetHeight: 2.06 });
+
+// --- 3ª pessoa
+const rig = new CameraRig(camera, { terrain, targetHeight: 2.06, mode: 'third' });
 
 player.respawn();
 let cameraBelowGround = 0;
 let maxBoom = 0;
+let aimedAtPlayer = 0;
 
 for (let i = 0; i < 600; i++) {
   player.update(DT, fakeInput({ x: 0, y: i > 100 ? 1 : 0, run: i > 200 }), 0);
@@ -206,12 +263,60 @@ for (let i = 0; i < 600; i++) {
 
   const groundAtCamera = terrain.heightAt(camera.position.x, camera.position.z);
   if (camera.position.y < groundAtCamera + 0.05) cameraBelowGround++;
+
   maxBoom = Math.max(maxBoom, camera.position.distanceTo(player.position));
+
+  // a câmera deve estar olhando na direção do personagem
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+  const toPlayer = player.position
+    .clone()
+    .setY(player.position.y + 2.06 * 0.68)
+    .sub(camera.position)
+    .normalize();
+  if (forward.dot(toPlayer) > 0.9) aimedAtPlayer++;
 }
 
-check('câmera nunca entra no terreno', cameraBelowGround === 0, `${cameraBelowGround} frames abaixo`);
-check('câmera mantém distância de terceira pessoa', maxBoom > 2 && maxBoom < 14, `máx ${maxBoom.toFixed(1)} m`);
-check('câmera olha para o personagem', camera.position.distanceTo(player.position) > 1.5);
+check('3ª pessoa: câmera nunca entra no terreno', cameraBelowGround === 0, `${cameraBelowGround} frames abaixo`);
+check('3ª pessoa: mantém distância do personagem', maxBoom > 2 && maxBoom < 14, `máx ${maxBoom.toFixed(1)} m`);
+check('3ª pessoa: olha para o personagem', aimedAtPlayer > 590, `${aimedAtPlayer}/600 frames`);
+
+// --- 1ª pessoa: a câmera tem de ficar na cabeça
+const fpCamera = new THREE.PerspectiveCamera(72, 16 / 9, 0.1, 3000);
+const fpRig = new CameraRig(fpCamera, { terrain, targetHeight: 2.06, mode: 'first' });
+check('modo inicial pode ser 1ª pessoa', fpRig.isFirstPerson);
+
+player.respawn();
+const head = new THREE.Vector3();
+let maxEyeDistance = 0;
+let fpBelowGround = 0;
+let facingDot = 1;
+
+for (let i = 0; i < 300; i++) {
+  player.update(DT, fakeInput({ y: i > 30 ? 1 : 0, run: i > 150 }), 0);
+  // "osso da cabeça": olhos a 1,75 m acima dos pés (num astronauta de 1,9 m)
+  head.copy(player.position).setY(player.position.y + 1.72);
+
+  if (i % 20 === 0) fpRig.look(5, 0);
+  fpRig.update(DT, player.position, 0.6, head);
+
+  maxEyeDistance = Math.max(maxEyeDistance, fpCamera.position.distanceTo(head));
+
+  const groundAtEye = terrain.heightAt(fpCamera.position.x, fpCamera.position.z);
+  if (fpCamera.position.y < groundAtEye + 0.05) fpBelowGround++;
+
+  const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(fpCamera.quaternion);
+  const look = new THREE.Vector3(Math.sin(fpRig.yaw), 0, Math.cos(fpRig.yaw)).normalize();
+  facingDot = Math.min(facingDot, forward.dot(look));
+}
+
+check('1ª pessoa: câmera fica na cabeça', maxEyeDistance < 0.35, `máx ${maxEyeDistance.toFixed(2)} m do osso`);
+check('1ª pessoa: nunca entra no terreno', fpBelowGround === 0, `${fpBelowGround} frames abaixo`);
+check('1ª pessoa: olha para onde o mouse aponta', facingDot > 0.85, `dot mín ${facingDot.toFixed(2)}`);
+
+const before = fpRig.mode;
+fpRig.toggle();
+check('tecla de câmera alterna o modo sem perder a posição do olhar',
+  fpRig.mode !== before && Number.isFinite(fpRig.yaw) && Number.isFinite(fpRig.pitch), fpRig.mode);
 
 // ---------------------------------------------------------------- resultado
 console.log(`\n${failures === 0 ? '✅' : '❌'} ${total - failures}/${total} verificações passaram.\n`);

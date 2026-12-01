@@ -5,6 +5,9 @@
  *
  * - Movimento relativo à câmera (WASD/setas), com aceleração/desaceleração.
  * - Salto com gravidade, "coyote time" e buffer de comando (game feel).
+ * - Toda a física (gravidade, velocidade, impulso do salto, atrito) vem de um
+ *   PERFIL DE PLANETA (src/world/planets.js): trocar de planeta muda o salto,
+ *   o peso e a sensação de caminhada sem tocar neste arquivo.
  * - O personagem é mantido sempre na superfície: a altura do terreno é
  *   consultada na mesma grade usada para gerar a malha, então ele não
  *   atravessa o chão nem flutua.
@@ -19,6 +22,7 @@ export const PLAYER_CONFIG = {
   walkSpeed: 2.5, // m/s
   runSpeed: 5.8, // m/s
   groundAcceleration: 30, // m/s²
+  groundDeceleration: 26, // m/s² (freada no chão; baixo = escorrega)
   airAcceleration: 9, // m/s²
   jumpSpeed: 6.8, // m/s (≈1,15 m de altura)
   gravity: 20, // m/s²
@@ -38,10 +42,12 @@ export class PlayerController {
    * @param {THREE.Object3D} options.visual grupo que contém o modelo do astronauta
    * @param {import('../world/Terrain.js').Terrain} options.terrain
    */
-  constructor({ visual, terrain }) {
+  constructor({ visual, terrain, profile = null }) {
     this.visual = visual;
     this.terrain = terrain;
     this.config = { ...PLAYER_CONFIG };
+    this.profile = null;
+    if (profile) this.setProfile(profile);
 
     this.position = new THREE.Vector3(0, terrain.heightAt(0, 0), 0);
     this.velocity = new THREE.Vector3();
@@ -57,6 +63,32 @@ export class PlayerController {
 
     this._normal = new THREE.Vector3();
     this._syncVisual();
+  }
+
+  /**
+   * Aplica um perfil de planeta (gravidade, salto, velocidades, atrito).
+   * @param {ReturnType<import('../world/planets.js').gravityProfile>} profile
+   */
+  setProfile(profile) {
+    this.profile = profile;
+    Object.assign(this.config, {
+      gravity: profile.gravity,
+      jumpSpeed: profile.jumpVelocity,
+      walkSpeed: profile.walkSpeed,
+      runSpeed: profile.runSpeed,
+      groundAcceleration: profile.groundAcceleration,
+      groundDeceleration: profile.groundDeceleration,
+      airAcceleration: profile.airAcceleration,
+      maxFallSpeed: profile.maxFallSpeed,
+      runThreshold: profile.runThreshold,
+    });
+    return this;
+  }
+
+  /** Força o personagem a olhar para um ângulo (usado na 1ª pessoa). */
+  faceDirection(yaw) {
+    this.facing = yaw;
+    this.visual.rotation.y = yaw;
   }
 
   /** Velocidade horizontal (m/s). */
@@ -108,7 +140,12 @@ export class PlayerController {
     const targetZ = dirZ * targetSpeed;
 
     // ------------------------------------------------- aceleração horizontal
-    const acceleration = this.grounded ? config.groundAcceleration : config.airAcceleration;
+    const wantsToMove = dirLength > 0.01;
+    const acceleration = this.grounded
+      ? wantsToMove
+        ? config.groundAcceleration
+        : config.groundDeceleration
+      : config.airAcceleration;
     const diffX = targetX - this.velocity.x;
     const diffZ = targetZ - this.velocity.z;
     const diffLength = Math.hypot(diffX, diffZ);
@@ -145,7 +182,11 @@ export class PlayerController {
     this._resolveGround(dt);
 
     // ------------------------------------------------------------- rotação
-    if (this.horizontalSpeed > 0.2) {
+    // Na 1ª pessoa o Game trava o corpo na direção da câmera (faceDirection),
+    // então aqui a rotação automática é desligada.
+    if (this.lockFacing) {
+      this.facing = cameraYaw;
+    } else if (this.horizontalSpeed > 0.2) {
       const targetFacing = Math.atan2(this.velocity.x, this.velocity.z);
       const delta = ((targetFacing - this.facing + Math.PI) % TAU) - Math.PI;
       const smoothing = 1 - Math.exp(-config.turnSpeed * dt);

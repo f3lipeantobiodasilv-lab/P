@@ -264,6 +264,10 @@ function prepareMaterials(model) {
       if (material.map) material.map.anisotropy = 4;
       if (material.normalMap) material.normalMap.anisotropy = 4;
 
+      // O glTF marca tudo como doubleSided. Num personagem fechado isso é
+      // caro e — o que importa aqui — na câmera em 1ª pessoa apareceria a
+      // parte INTERNA do capacete tapando a tela. FrontSide resolve os dois.
+      material.side = THREE.FrontSide;
       material.shadowSide = THREE.FrontSide;
       material.needsUpdate = true;
     }
