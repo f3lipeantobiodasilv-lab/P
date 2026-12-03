@@ -1,0 +1,9 @@
+node_modules/
+dist/
+
+# Gerados por `scripts/prepare-model.mjs` a partir de astronaut.zip (Git LFS)
+public/models/
+public/draco/
+
+*.log
+.DS_Store

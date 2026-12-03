@@ -1,0 +1,26 @@
+{
+  "name": "astronaut-procedural-terrain",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Cena Three.js: astronauto animado (astronaut.zip via Git LFS) sobre um terreno procedural com colisão por altura",
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "prepare:model": "node scripts/prepare-model.mjs",
+    "predev": "node scripts/prepare-model.mjs",
+    "dev": "vite",
+    "prebuild": "node scripts/prepare-model.mjs",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node scripts/self-test.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "adm-zip": "^0.6.1",
+    "vite": "^8.4.0"
+  }
+}
